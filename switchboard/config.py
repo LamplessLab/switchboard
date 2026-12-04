@@ -11,7 +11,7 @@ import yaml
 
 from switchboard.cost import CostError
 from switchboard.prices import DEFAULT_SHEET, load_sheet
-from switchboard.providers import ValidationError, parse_providers
+from switchboard.providers import ValidationError, parse_providers, substitute_env
 from switchboard.server import ProxyConfig
 
 _TOP_LEVEL_FIELDS = {"providers", "auth", "spend_caps"}
@@ -46,6 +46,12 @@ def load_config(
     raw = _load_yaml(config_path)
     if not isinstance(raw, dict):
         raise ValidationError("config must be a mapping")
+
+    environment = os.environ if env is None else env
+    raw = substitute_env(raw, environment)
+    if not isinstance(raw, dict):
+        raise ValidationError("config must be a mapping")
+
     unknown = sorted(set(raw) - _TOP_LEVEL_FIELDS)
     if unknown:
         raise ValidationError(f"unknown top-level field(s) {unknown}")
@@ -57,7 +63,6 @@ def load_config(
     auth = raw.get("auth")
     if not isinstance(auth, dict) or set(auth) != {"mode"} or auth.get("mode") != "single":
         raise ValidationError("auth must be {mode: single}; only single-token auth is supported")
-    environment = os.environ if env is None else env
     if not environment.get("SWITCHBOARD_AUTH_TOKEN", "").strip():
         raise ValidationError(
             "SWITCHBOARD_AUTH_TOKEN must be set for auth.mode=single (one bearer token)"

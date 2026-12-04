@@ -1,0 +1,159 @@
+"""PLAN 4.1 — config schema completion tests.
+
+Table-driven, deterministic, no network: every case is an in-memory mapping or
+a tmp_path YAML file. Env vars come from an injected mapping, never the real
+environment.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from switchboard.config import load_config
+from switchboard.providers import ValidationError
+
+AUTH_ENV = {"SWITCHBOARD_AUTH_TOKEN": "test-token"}
+
+VALID = {
+    "providers": [
+        {
+            "name": "local",
+            "kind": "local",
+            "base_url": "http://localhost:11434/v1",
+            "models": [{"name": "model-a", "capabilities": ["text"]}],
+            "cost_tier": "free",
+        }
+    ],
+    "auth": {"mode": "single"},
+    "spend_caps": {"ceiling_usd": 3.0, "window_s": 3600},
+}
+
+
+def _write(tmp_path: Path, config: object) -> Path:
+    path = tmp_path / "switchboard.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+def _load(tmp_path: Path, config: object, env: dict[str, str] | None = None) -> object:
+    return load_config(_write(tmp_path, config), env=AUTH_ENV if env is None else env)
+
+
+def test_happy_load(tmp_path: Path) -> None:
+    config = _load(tmp_path, VALID)
+
+    assert [provider.name for provider in config.providers] == ["local"]
+    assert config.ceiling_usd == 3.0
+    assert config.window_s == 3600.0
+    assert config.env == AUTH_ENV
+
+
+def test_unknown_top_level_field_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="unknown top-level field"):
+        _load(tmp_path, {**VALID, "typo": True})
+
+
+@pytest.mark.parametrize("mode", ["keys", "none", "multi"])
+def test_auth_mode_rejected_unless_single(tmp_path: Path, mode: str) -> None:
+    with pytest.raises(ValidationError, match="only single-token auth is supported"):
+        _load(tmp_path, {**VALID, "auth": {"mode": mode}})
+
+
+def test_auth_single_requires_token(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="SWITCHBOARD_AUTH_TOKEN must be set"):
+        _load(tmp_path, VALID, env={})
+
+
+def test_spend_caps_required_fields(tmp_path: Path) -> None:
+    config = {**VALID, "spend_caps": {"ceiling_usd": 1.0}}
+    with pytest.raises(ValidationError, match="spend_caps must define"):
+        _load(tmp_path, config)
+
+
+@pytest.mark.parametrize("field", ["ceiling_usd", "window_s"])
+@pytest.mark.parametrize("bad", [0, -1, "many", True])
+def test_spend_caps_positive(tmp_path: Path, field: str, bad: object) -> None:
+    caps = dict(VALID["spend_caps"])
+    caps[field] = bad
+    with pytest.raises(ValidationError, match=f"spend_caps.{field} must be"):
+        _load(tmp_path, {**VALID, "spend_caps": caps})
+
+
+def test_env_substitution_becomes_api_key(tmp_path: Path) -> None:
+    config = {
+        **VALID,
+        "providers": [
+            {
+                "name": "remote",
+                "kind": "remote",
+                "base_url": "https://api.example.com/v1",
+                "cost_tier": "mid",
+                "api_key": "${SWITCHBOARD_KEY_X}",
+                "models": [{"name": "m", "capabilities": ["text"]}],
+            }
+        ],
+    }
+    env = {**AUTH_ENV, "SWITCHBOARD_KEY_X": "sk-secret"}
+
+    loaded = _load(tmp_path, config, env=env)
+
+    provider = loaded.providers[0]
+    assert provider.api_key == "sk-secret"
+    assert provider.resolve_key(env) == "sk-secret"
+    assert "sk-secret" not in repr(provider)
+
+
+def test_env_substitution_fail_closed_when_unset(tmp_path: Path) -> None:
+    config = {
+        **VALID,
+        "providers": [
+            {
+                "name": "remote",
+                "kind": "remote",
+                "base_url": "https://api.example.com/v1",
+                "cost_tier": "mid",
+                "api_key": "${SWITCHBOARD_KEY_MISSING}",
+                "models": [{"name": "m", "capabilities": ["text"]}],
+            }
+        ],
+    }
+    with pytest.raises(ValidationError, match="SWITCHBOARD_KEY_MISSING"):
+        _load(tmp_path, config, env=AUTH_ENV)
+
+
+def test_key_env_still_resolves(tmp_path: Path) -> None:
+    config = {
+        **VALID,
+        "providers": [
+            {
+                "name": "remote",
+                "kind": "remote",
+                "base_url": "https://api.example.com/v1",
+                "cost_tier": "mid",
+                "key_env": "MY_KEY",
+                "models": [{"name": "m", "capabilities": ["text"]}],
+            }
+        ],
+    }
+    loaded = _load(tmp_path, config, env={**AUTH_ENV, "MY_KEY": "sk-env"})
+
+    provider = loaded.providers[0]
+    assert provider.key_env == "MY_KEY"
+    assert provider.api_key is None
+    assert provider.resolve_key({**AUTH_ENV, "MY_KEY": "sk-env"}) == "sk-env"
+
+
+def test_duplicate_provider_name_rejected(tmp_path: Path) -> None:
+    config = {**VALID, "providers": [VALID["providers"][0], VALID["providers"][0]]}
+    with pytest.raises(ValidationError, match="duplicate provider name"):
+        _load(tmp_path, config)
+
+
+def test_non_mapping_config_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "switchboard.yaml"
+    path.write_text(yaml.safe_dump(["not", "a", "mapping"]))
+    with pytest.raises(ValidationError, match="config must be a mapping"):
+        load_config(path, env=AUTH_ENV)

@@ -1,0 +1,44 @@
+# Sample switchboard configuration. All values are dummies.
+#
+# Any string value may reference an environment variable as ${NAME}; it is
+# resolved at load time and the load fails closed if the variable is unset.
+# A provider authenticates either by key_env (the NAME of an env var holding
+# the key) or by an inline api_key (typically a ${NAME} reference).
+
+providers:
+  - name: deepseek
+    kind: remote
+    base_url: https://api.deepseek.com/v1
+    cost_tier: cheap
+    key_env: DEEPSEEK_API_KEY
+    models:
+      - name: deepseek-v4-flash
+        capabilities: [text, fast]
+      - name: deepseek-v4-vision
+        capabilities: [text, vision, long]
+
+  - name: openrouter
+    kind: remote
+    base_url: https://openrouter.ai/api/v1
+    cost_tier: mid
+    api_key: ${SWITCHBOARD_KEY_X}
+    models:
+      - name: anthropic/claude-4.5-sonnet
+        capabilities: [text, long]
+      - name: openai/gpt-5
+        capabilities: [text, vision]
+
+  - name: ollama
+    kind: local
+    base_url: http://localhost:11434/v1
+    cost_tier: free
+    models:
+      - name: qwen3-8b
+        capabilities: [text, default]
+
+auth:
+  mode: single
+
+spend_caps:
+  ceiling_usd: 5.0
+  window_s: 3600

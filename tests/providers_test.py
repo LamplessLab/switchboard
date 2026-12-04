@@ -110,8 +110,8 @@ def test_bare_list_and_empty_pool(tmp_path: Path) -> None:
         (lambda r: r.update(cost_tier="extortionate"), "cost_tier must be one of"),
         (lambda r: r.update(key_env=""), "'key_env' must be a non-empty env var name"),
         (lambda r: r.update(key_env=42), "'key_env' must be a non-empty env var name"),
+        (lambda r: r.update(api_key=""), "'api_key' must be a non-empty string or null"),
         # unknown fields
-        (lambda r: r.update(api_key="sk-should-never-exist"), "unknown field(s) ['api_key']"),
         (lambda r: r.update(price=0.5), "unknown field(s) ['price']"),
         # model-entry problems
         (lambda r: r["models"].append({"capabilities": ["text"]}), "missing required field 'name'"),

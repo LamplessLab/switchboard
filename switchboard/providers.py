@@ -19,8 +19,9 @@ Design rules this module enforces:
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -37,13 +38,48 @@ CAPABILITY_CLASSES = frozenset({"text", "vision", "long", "fast", "default"})
 # a price for a model the sheet does not name.
 COST_TIERS = ("free", "cheap", "mid", "premium")
 
-_PROVIDER_FIELDS = frozenset({"name", "kind", "base_url", "models", "cost_tier", "key_env"})
+_PROVIDER_FIELDS = frozenset(
+    {"name", "kind", "base_url", "models", "cost_tier", "key_env", "api_key"}
+)
 _MODEL_FIELDS = frozenset({"name", "capabilities"})
-_REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env"}
+_REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env", "api_key"}
 
 
 class ValidationError(ValueError):
     """A provider record (or a whole file of them) does not match the schema."""
+
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def substitute_env(value: object, env: Mapping[str, str]) -> object:
+    """Recursively resolve ``${NAME}`` references in strings from ``env``.
+
+    Fail closed: a referenced variable that is unset or empty raises
+    ``ValidationError`` naming it. A substituted value may become a provider
+    ``api_key``; ``key_env`` (a variable *name*) is left untouched. Non-string
+    scalars and collections without references pass through unchanged.
+    """
+    if isinstance(value, str):
+        return _substitute_string(value, env)
+    if isinstance(value, dict):
+        return {key: substitute_env(item, env) for key, item in value.items()}
+    if isinstance(value, list):
+        return [substitute_env(item, env) for item in value]
+    return value
+
+
+def _substitute_string(text: str, env: Mapping[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        resolved = env.get(name)
+        if resolved is None or not resolved.strip():
+            raise ValidationError(
+                f"config references ${{{name}}} but env var {name!r} is unset or empty"
+            )
+        return resolved
+
+    return _ENV_REF.sub(replace, text)
 
 
 def _is_str(value: object) -> bool:
@@ -94,6 +130,7 @@ class Provider:
     models: tuple[Model, ...]
     cost_tier: str
     key_env: str | None = None
+    api_key: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -119,6 +156,10 @@ class Provider:
             raise ValidationError(
                 f"provider {self.name!r}: key_env must be a non-empty env var name or null"
             )
+        if self.api_key is not None and (not isinstance(self.api_key, str) or not self.api_key):
+            raise ValidationError(
+                f"provider {self.name!r}: api_key must be a non-empty string or null"
+            )
 
     def model(self, name: str) -> Model | None:
         """The model with this exact name, or None."""
@@ -128,13 +169,16 @@ class Provider:
         return None
 
     def resolve_key(self, env: Mapping[str, str] | None = None) -> str | None:
-        """The API key from the environment, or None when unset/unconfigured.
+        """The API key for this provider, or None when unset/unconfigured.
 
-        Fail closed: a provider with no ``key_env``, or one whose variable is
-        unset or empty, resolves to None — the caller must treat that as
-        "unusable", never as "no auth needed". The resolved value is returned
-        to the caller and stored nowhere.
+        An inline ``api_key`` (already resolved from ``${VAR}`` at load time)
+        takes precedence. Otherwise ``key_env`` names an environment variable
+        read at call time. Fail closed: no key material resolves to None — the
+        caller must treat that as "unusable", never as "no auth needed". The
+        resolved value is returned to the caller and stored nowhere.
         """
+        if self.api_key:
+            return self.api_key
         if not self.key_env:
             return None
         source = os.environ if env is None else env
@@ -207,6 +251,10 @@ def _parse_provider(raw: object, where: str) -> Provider:
     if key_env is not None and (not isinstance(key_env, str) or not key_env.strip()):
         raise ValidationError(f"{where}: 'key_env' must be a non-empty env var name or null")
 
+    api_key = raw.get("api_key")
+    if api_key is not None and (not isinstance(api_key, str) or not api_key):
+        raise ValidationError(f"{where}: 'api_key' must be a non-empty string or null")
+
     return Provider(
         name=name,
         kind=kind,
@@ -214,6 +262,7 @@ def _parse_provider(raw: object, where: str) -> Provider:
         models=models,
         cost_tier=cost_tier,
         key_env=key_env,
+        api_key=api_key,
     )
 
 
