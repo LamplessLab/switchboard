@@ -67,7 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
     capabilities.add_argument("--out", default=str(CAPABILITIES_OUT))
     capabilities.add_argument("--dry-run", action="store_true")
 
-    sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.1)")
+    serve = sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.4)")
+    serve.add_argument("--config", default="switchboard.yaml")
     return p
 
 
@@ -203,8 +204,15 @@ def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
             print(f"{len(results)} model capabilities -> {args.out}")
         return 0
     if args.cmd == "serve":
-        print("serve not implemented yet — PLAN.md 2.1", file=sys.stderr)
-        return 3
+        from .launcher import serve
+        from .providers import ValidationError
+
+        try:
+            serve(args.config)
+        except ValidationError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        return 0
     build_parser().print_help()
     return 0
 

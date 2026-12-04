@@ -1,0 +1,81 @@
+"""Boot-time validation and loading for the switchboard proxy configuration."""
+
+from __future__ import annotations
+
+import math
+import os
+from collections.abc import Mapping
+from pathlib import Path
+
+import yaml
+
+from switchboard.cost import CostError
+from switchboard.prices import DEFAULT_SHEET, load_sheet
+from switchboard.providers import ValidationError, parse_providers
+from switchboard.server import ProxyConfig
+
+_TOP_LEVEL_FIELDS = {"providers", "auth", "spend_caps"}
+
+
+def _positive_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"{label} must be a positive number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValidationError(f"{label} must be a positive finite number")
+    return number
+
+
+def _load_yaml(path: Path) -> object:
+    try:
+        return yaml.safe_load(path.read_text())
+    except OSError as exc:
+        raise ValidationError(f"cannot read config {path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ValidationError(f"{path}: invalid YAML: {exc}") from exc
+
+
+def load_config(
+    path: Path | str,
+    *,
+    env: Mapping[str, str] | None = None,
+    sheet_path: Path | str = DEFAULT_SHEET,
+) -> ProxyConfig:
+    """Load and validate a complete runtime config; reject partial boot state."""
+    config_path = Path(path)
+    raw = _load_yaml(config_path)
+    if not isinstance(raw, dict):
+        raise ValidationError("config must be a mapping")
+    unknown = sorted(set(raw) - _TOP_LEVEL_FIELDS)
+    if unknown:
+        raise ValidationError(f"unknown top-level field(s) {unknown}")
+
+    providers = parse_providers({"providers": raw.get("providers")})
+    if not providers:
+        raise ValidationError("providers must not be empty")
+
+    auth = raw.get("auth")
+    if not isinstance(auth, dict) or set(auth) != {"mode"} or auth.get("mode") != "single":
+        raise ValidationError("auth must be {mode: single}; only single-token auth is supported")
+    environment = os.environ if env is None else env
+    if not environment.get("SWITCHBOARD_AUTH_TOKEN", "").strip():
+        raise ValidationError(
+            "SWITCHBOARD_AUTH_TOKEN must be set for auth.mode=single (one bearer token)"
+        )
+
+    caps = raw.get("spend_caps")
+    if not isinstance(caps, dict) or set(caps) != {"ceiling_usd", "window_s"}:
+        raise ValidationError("spend_caps must define ceiling_usd and window_s")
+    ceiling = _positive_number(caps["ceiling_usd"], "spend_caps.ceiling_usd")
+    window = _positive_number(caps["window_s"], "spend_caps.window_s")
+    try:
+        sheet = load_sheet(Path(sheet_path))
+    except (OSError, CostError, ValueError) as exc:
+        raise ValidationError(f"cannot load price sheet: {exc}") from exc
+    return ProxyConfig(
+        providers=providers,
+        sheet=sheet,
+        ceiling_usd=ceiling,
+        window_s=window,
+        env={"SWITCHBOARD_AUTH_TOKEN": environment["SWITCHBOARD_AUTH_TOKEN"]},
+    )
