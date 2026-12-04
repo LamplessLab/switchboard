@@ -22,6 +22,8 @@ from typing import Any
 
 import yaml
 
+from .prices import attach_prices
+
 DEFAULT_CONFIG = Path.home() / ".hermes" / "config.yaml"
 DEFAULT_OUT = Path("data/probe.json")
 MAX_ENDPOINTS = 12
@@ -137,6 +139,7 @@ def run_probe(
         for f in futs:
             results.append(f.result())
     results.sort(key=lambda r: r["provider"])
+    results = attach_prices(results)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(results, indent=1))

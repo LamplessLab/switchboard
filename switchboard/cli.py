@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from . import __version__
+from .prices import DEFAULT_SHEET
 from .probe import DEFAULT_CONFIG, DEFAULT_OUT, MAX_ENDPOINTS, summarize
 
 
@@ -21,8 +23,28 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--timeout", type=float, default=10.0)
     probe.add_argument("--limit", type=int, default=MAX_ENDPOINTS)
 
+    prices = sub.add_parser("prices", help="price a probe file in place (PLAN 0.2)")
+    prices.add_argument("--probe", default=str(DEFAULT_OUT))
+    prices.add_argument("--sheet", default=str(DEFAULT_SHEET))
+
     sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.1)")
     return p
+
+
+def _cmd_prices(probe_path: Path, sheet_path: Path) -> int:
+    from .prices import attach_prices, load_sheet, price_table
+
+    if not probe_path.exists():
+        print(f"no probe file at {probe_path} — run `lampd probe` first", file=sys.stderr)
+        return 2
+    records = json.loads(probe_path.read_text())
+    priced = attach_prices(records, load_sheet(sheet_path))
+    probe_path.write_text(json.dumps(priced, indent=1))
+    for line in price_table(priced):
+        print(line)
+    estimated = sum(1 for r in priced if r["price_source"] == "estimated")
+    print(f"{len(priced)} priced ({estimated} estimated) -> {probe_path}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         dead = sum(1 for r in results if not r["alive"])
         print(f"{len(results) - dead}/{len(results)} alive -> {args.out}")
         return 0
+    if args.cmd == "prices":
+        return _cmd_prices(Path(args.probe), Path(args.sheet))
     if args.cmd == "serve":
         print("serve not implemented yet — PLAN.md 2.1", file=sys.stderr)
         return 3

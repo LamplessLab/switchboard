@@ -16,6 +16,9 @@ lampd = "switchboard.cli:main"
 [tool.setuptools.packages.find]
 include = ["switchboard*"]
 
+[tool.setuptools.package-data]
+switchboard = ["prices.yaml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --cov=switchboard --cov-report=term-missing:skip-covered --cov-fail-under=0"
