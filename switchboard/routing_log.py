@@ -35,6 +35,7 @@ Design rules this module enforces:
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
@@ -67,18 +68,20 @@ CREATE TABLE IF NOT EXISTS routing_log (
     latency_ms      REAL    NOT NULL,
     fallback_chain  TEXT    NOT NULL,
     cost_usd        REAL    NOT NULL,
-    outcome         TEXT    NOT NULL
+    outcome         TEXT    NOT NULL,
+    quality         REAL
 )
 """
 
 _INSERT = """
 INSERT INTO routing_log
-    (ts, request_id, klass, chosen_provider, latency_ms, fallback_chain, cost_usd, outcome)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    (ts, request_id, klass, chosen_provider, latency_ms, fallback_chain, cost_usd, outcome, quality)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _SELECT = """
-SELECT id, ts, request_id, klass, chosen_provider, latency_ms, fallback_chain, cost_usd, outcome
+SELECT id, ts, request_id, klass, chosen_provider, latency_ms, fallback_chain,
+       cost_usd, outcome, quality
 FROM routing_log
 ORDER BY id DESC
 LIMIT ?
@@ -108,6 +111,7 @@ class Entry:
     cost_usd: float = 0.0
     outcome: str = "ok"
     ts: float | None = None
+    quality: float | None = None
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,7 @@ class Row:
     fallback_chain: tuple[str, ...]
     cost_usd: float
     outcome: str
+    quality: float | None = None
 
 
 def _name_tokens(name: str) -> frozenset[str]:
@@ -200,6 +205,9 @@ class RoutingLog:
         self._clock: Clock | None = clock
         self._conn = sqlite3.connect(self._path)
         self._conn.execute(_SCHEMA)
+        columns = {str(row[1]) for row in self._conn.execute("PRAGMA table_info(routing_log)")}
+        if "quality" not in columns:
+            self._conn.execute("ALTER TABLE routing_log ADD COLUMN quality REAL")
         self._conn.commit()
 
     def record(self, entry: Entry | Mapping[str, object]) -> int:
@@ -220,6 +228,7 @@ class RoutingLog:
                 "fallback_chain": entry.fallback_chain,
                 "cost_usd": entry.cost_usd,
                 "outcome": entry.outcome,
+                "quality": entry.quality,
             }
         elif isinstance(entry, Mapping):
             data = entry
@@ -252,6 +261,11 @@ class RoutingLog:
                 f"outcome: unknown outcome {outcome!r}; allowed: {sorted(OUTCOMES)}"
             )
 
+        raw_quality = data.get("quality")
+        quality = None if raw_quality is None else _require_number(raw_quality, "quality")
+        if quality is not None and (not math.isfinite(quality) or not 0.0 <= quality <= 1.0):
+            raise RoutingLogError("quality must be between 0 and 1")
+
         raw_ts = data.get("ts")
         if raw_ts is None:
             if self._clock is None:
@@ -272,10 +286,25 @@ class RoutingLog:
                 json.dumps(list(chain)),
                 cost_usd,
                 outcome,
+                quality,
             ),
         )
         self._conn.commit()
         return int(cursor.lastrowid or 0)
+
+    def update_quality(self, row_id: int, quality: float) -> None:
+        """Write a deterministic judge score onto an existing routing row."""
+        if isinstance(row_id, bool) or not isinstance(row_id, int) or row_id < 1:
+            raise RoutingLogError(f"row_id must be a positive integer, got {row_id!r}")
+        score = _require_number(quality, "quality")
+        if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+            raise RoutingLogError("quality must be between 0 and 1")
+        cursor = self._conn.execute(
+            "UPDATE routing_log SET quality = ? WHERE id = ?", (score, row_id)
+        )
+        if cursor.rowcount == 0:
+            raise RoutingLogError(f"routing row {row_id} does not exist")
+        self._conn.commit()
 
     def recent(self, limit: int = 20) -> list[Row]:
         """The most recent ``limit`` rows, newest first."""
@@ -294,6 +323,7 @@ class RoutingLog:
                 fallback_chain=tuple(json.loads(row[6])),
                 cost_usd=float(row[7]),
                 outcome=str(row[8]),
+                quality=None if row[9] is None else float(row[9]),
             )
             for row in rows
         ]
