@@ -14,10 +14,10 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, TypeVar
 
 import yaml
 
@@ -28,7 +28,6 @@ PING_TIMEOUT_S = 10.0
 
 # (alive, error) — error is "" or a short reason when alive is False.
 HttpFn = Callable[[str, str, str | None, float], tuple[bool, str]]
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -36,7 +35,9 @@ class ProviderSpec:
     name: str
     api: str
     default_model: str
-    models: tuple[str, ...]
+    models: tuple[str, ...] = ()
+    key_env: str | None = None
+    api_key: str | None = None
 
 
 def load_providers(cfg: dict) -> list[ProviderSpec]:
@@ -61,9 +62,7 @@ def resolve_key(spec: ProviderSpec, env: dict[str, str]) -> str | None:
     return spec.api_key
 
 
-def _http_post(
-    url: str, model: str, auth: str | None, timeout: float
-) -> tuple[bool, str]:
+def _http_post(url: str, model: str, auth: str | None, timeout: float) -> tuple[bool, str]:
     """POST a 1-token completion; return (alive, error_reason)."""
     body = json.dumps(
         {"model": model, "messages": [{"role": "user", "content": "a"}], "max_tokens": 1}
@@ -71,9 +70,9 @@ def _http_post(
     headers = {"Content-Type": "application/json"}
     if auth:
         headers["Authorization"] = f"Bearer {auth}"
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             payload = json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         return False, f"HTTP {e.code}: {e.reason}"
@@ -95,9 +94,7 @@ def ping(
     """One 1-token ping; always returns a record, never raises."""
     fn = http or _http_post
     start = time.monotonic()
-    alive, err = fn(
-        f"{spec.api}/chat/completions", spec.default_model, key, timeout
-    )
+    alive, err = fn(f"{spec.api}/chat/completions", spec.default_model, key, timeout)
     latency_ms = round((time.monotonic() - start) * 1000, 1)
     return {
         "provider": spec.name,
@@ -124,10 +121,7 @@ def run_probe(
 
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(specs)))) as pool:
-        futs = [
-            pool.submit(ping, s, resolve_key(s, env), timeout, http)
-            for s in specs
-        ]
+        futs = [pool.submit(ping, s, resolve_key(s, env), timeout, http) for s in specs]
         for f in futs:
             results.append(f.result())
     results.sort(key=lambda r: r["provider"])

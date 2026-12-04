@@ -14,8 +14,7 @@ def test_cli_parses_probe():
     assert args.out == "x.json"
 
 
-def test_cli_stub_exits_nonzero():
-    assert main(["probe"]) != 0
+def test_cli_serve_still_stub():
     assert main(["serve"]) != 0
 
 

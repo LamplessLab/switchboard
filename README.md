@@ -20,10 +20,10 @@ Every provider is described by four axes, and routing is a constrained optimizat
 
 ```python
 Provider(
-    capabilities = {"modalities": {"text", "image"}, "context": 128_000},
-    health       = {"p95_ms": 1400, "failure_rate": 0.02, "cooldown_until": None},
-    price        = {"in": 0.27, "out": 1.10},   # USD / Mtok
-    quality      = 0.71,                         # 0..1, from a nightly eval set
+    capabilities={"modalities": {"text", "image"}, "context": 128_000},
+    health={"p95_ms": 1400, "failure_rate": 0.02, "cooldown_until": None},
+    price={"in": 0.27, "out": 1.10},  # USD / Mtok
+    quality=0.71,  # 0..1, from a nightly eval set
 )
 ```
 
