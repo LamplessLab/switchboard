@@ -12,6 +12,8 @@ from typing import Any
 import yaml
 
 from . import __version__
+from .capabilities import DEFAULT_OUT as CAPABILITIES_OUT
+from .capabilities import DEFAULT_PROBE as CAPABILITIES_PROBE
 from .price_source import (
     DEFAULT_FX_PATH,
     FetchFn,
@@ -59,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_FX_PATH),
         help="FX rate YAML for CNY->USD conversion (default: switchboard/fx.yaml)",
     )
+
+    capabilities = sub.add_parser("capabilities", help="probe model capabilities (PLAN 0.3)")
+    capabilities.add_argument("--probe", default=str(CAPABILITIES_PROBE))
+    capabilities.add_argument("--out", default=str(CAPABILITIES_OUT))
+    capabilities.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.1)")
     return p
@@ -184,6 +191,17 @@ def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
             fetch=fetch,
             fx_path=Path(args.fx),
         )
+    if args.cmd == "capabilities":
+        from .capabilities import run_capabilities
+
+        results = run_capabilities(Path(args.probe), Path(args.out), dry_run=args.dry_run)
+        for result in results:
+            print(json.dumps(result, sort_keys=True))
+        if args.dry_run:
+            print(f"{len(results)} model probes planned (no files written)")
+        else:
+            print(f"{len(results)} model capabilities -> {args.out}")
+        return 0
     if args.cmd == "serve":
         print("serve not implemented yet — PLAN.md 2.1", file=sys.stderr)
         return 3
