@@ -12,7 +12,15 @@ from typing import Any
 import yaml
 
 from . import __version__
-from .price_source import FetchFn, fetch_page, fetch_pages, rewrite_verified, verify_rows
+from .price_source import (
+    DEFAULT_FX_PATH,
+    FetchFn,
+    fetch_page,
+    fetch_pages_for_sheet,
+    load_fx_rate,
+    rewrite_rows,
+    verify_rows,
+)
 from .prices import DEFAULT_SHEET
 from .probe import DEFAULT_CONFIG, DEFAULT_OUT, MAX_ENDPOINTS, summarize
 
@@ -46,12 +54,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --source: print proposed stamps and write nothing",
     )
+    prices.add_argument(
+        "--fx",
+        default=str(DEFAULT_FX_PATH),
+        help="FX rate YAML for CNY->USD conversion (default: switchboard/fx.yaml)",
+    )
 
     sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.1)")
     return p
 
 
-def _source_prices(sheet_path: Path, *, dry_run: bool, fetch: FetchFn) -> int:
+def _source_prices(
+    sheet_path: Path,
+    *,
+    dry_run: bool,
+    fetch: FetchFn,
+    fx_path: Path = DEFAULT_FX_PATH,
+) -> int:
     """Fetch each row's pricing page; stamp only what the page confirms."""
     if not sheet_path.exists():
         print(f"no price sheet at {sheet_path}", file=sys.stderr)
@@ -63,7 +82,21 @@ def _source_prices(sheet_path: Path, *, dry_run: bool, fetch: FetchFn) -> int:
         print(f"price sheet has no models map at {sheet_path}", file=sys.stderr)
         return 2
 
-    result = verify_rows(models, fetch_pages(fetch), date.today())
+    today = date.today()
+    fx, fx_reason = load_fx_rate(fx_path, today=today)
+    if fx_reason:
+        print(f"fx: {fx_reason}")
+    else:
+        assert fx is not None
+        print(f"fx: 1 CNY = {fx.usd_per_cny:g} USD (as_of {fx.as_of.isoformat()}, {fx.source})")
+
+    result = verify_rows(
+        models,
+        fetch_pages_for_sheet(fetch, models),
+        today,
+        fx=fx,
+        fx_reason=fx_reason,
+    )
     for name, row in result.rows.items():
         if name in result.reasons:
             print(f"{name:<34} estimated  {result.reasons[name]}")
@@ -75,11 +108,7 @@ def _source_prices(sheet_path: Path, *, dry_run: bool, fetch: FetchFn) -> int:
         print(f"dry run: {confirmed} would be stamped, {len(result.unconfirmed)} unconfirmed")
         return 0
 
-    stamps: dict[str, str | None] = {}
-    for name, row in result.rows.items():
-        value = row.get("verified")
-        stamps[name] = value.isoformat() if isinstance(value, date) else value
-    updated = rewrite_verified(raw_text, stamps)
+    updated = rewrite_rows(raw_text, result.rows)
     if updated != raw_text:
         sheet_path.write_text(updated)
     print(f"{confirmed} verified, {len(result.unconfirmed)} unconfirmed -> {sheet_path}")
@@ -94,9 +123,15 @@ def _cmd_prices(
     source: bool = False,
     dry_run: bool = False,
     fetch: FetchFn | None = None,
+    fx_path: Path = DEFAULT_FX_PATH,
 ) -> int:
     if source:
-        return _source_prices(sheet_path, dry_run=dry_run, fetch=fetch or fetch_page)
+        return _source_prices(
+            sheet_path,
+            dry_run=dry_run,
+            fetch=fetch or fetch_page,
+            fx_path=fx_path,
+        )
 
     from .prices import attach_prices, load_sheet, price_table, unverified_rows
 
@@ -115,7 +150,8 @@ def _cmd_prices(
         missing = unverified_rows(sheet)
         print(f"unverified sheet rows: {len(missing)}")
         for name in missing:
-            print(f"  - {name}")
+            reason = sheet[name].basis if name in sheet else "missing from sheet"
+            print(f"  - {name}: {reason}")
     return 0
 
 
@@ -146,6 +182,7 @@ def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
             source=args.source,
             dry_run=args.dry_run,
             fetch=fetch,
+            fx_path=Path(args.fx),
         )
     if args.cmd == "serve":
         print("serve not implemented yet — PLAN.md 2.1", file=sys.stderr)

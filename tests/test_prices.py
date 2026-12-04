@@ -201,3 +201,4 @@ def test_cli_prices_audit_reports_unverified(
     out = capsys.readouterr().out
     assert "unverified sheet rows: 1" in out
     assert "bad" in out
+    assert "sheet row unverified" in out

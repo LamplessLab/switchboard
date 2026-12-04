@@ -1,0 +1,6 @@
+# FX rates used for price verification. No rate is invented in code.
+# usd_per_cny: USD per 1 CNY (e.g. 0.1449 means 1 CNY = 0.1449 USD).
+# When missing or stale (>14 days), CNY-priced rows remain estimated.
+usd_per_cny: null
+as_of: null
+source: null

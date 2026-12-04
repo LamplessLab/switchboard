@@ -7,9 +7,11 @@ import pytest
 
 from switchboard.cli import main
 from switchboard.price_source import (
+    FxRate,
     ModelTarget,
     ProviderPage,
     fetch_pages,
+    parse_price_quote,
     parse_prices,
     rewrite_verified,
     verify_rows,
@@ -115,7 +117,7 @@ def test_row_without_prices_is_unconfirmed() -> None:
 def test_unknown_model_propagates_to_unconfirmed() -> None:
     result = verify_rows({"mystery": dict(ROW)}, {PAGE_URL: PAGE_TEXT}, TODAY, pages=(DEMO_PAGE,))
     assert result.unconfirmed == ("mystery",)
-    assert "no pricing page" in result.reasons["mystery"]
+    assert "unparseable" in result.reasons["mystery"]
 
 
 def test_page_without_the_model_is_unconfirmed() -> None:
@@ -126,7 +128,7 @@ def test_page_without_the_model_is_unconfirmed() -> None:
         pages=(DEMO_PAGE,),
     )
     assert result.unconfirmed == ("demo-model",)
-    assert "did not yield" in result.reasons["demo-model"]
+    assert "unparseable" in result.reasons["demo-model"]
 
 
 def test_verify_rejects_a_future_verified_date() -> None:
@@ -230,3 +232,178 @@ def test_cli_source_stamps_only_confirmed_rows(
 def test_cli_dry_run_without_source_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["prices", "--dry-run"]) == 2
     assert "--dry-run only applies with --source" in capsys.readouterr().err
+
+
+# --- 0.2d: CNY + FX ---
+
+
+def test_parse_cny_converted_with_fx() -> None:
+    fx = FxRate(0.1449, TODAY, "https://example.test/fx")
+    raw = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    quote, reason = parse_price_quote(raw, DEMO_TARGET, fx=fx)
+    assert reason is None
+    assert quote is not None
+    assert quote.source_currency == "CNY"
+    assert quote.raw_in == 1.0
+    assert quote.raw_out == 2.0
+    assert quote.usd_in == pytest.approx(0.1449)
+    assert quote.usd_out == pytest.approx(0.2898)
+
+
+def test_parse_cny_without_fx_is_fx_missing() -> None:
+    raw = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    quote, reason = parse_price_quote(raw, DEMO_TARGET, fx=None, fx_reason="fx-missing: no fx.yaml")
+    assert quote is None
+    assert reason == "fx-missing: no fx.yaml"
+
+
+def test_parse_cny_with_stale_fx_reason() -> None:
+    raw = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    quote, reason = parse_price_quote(
+        raw,
+        DEMO_TARGET,
+        fx=None,
+        fx_reason="fx-stale: as_of 2026-11-01 is 33 days old (> 14)",
+    )
+    assert quote is None
+    assert reason is not None
+    assert "fx-stale" in reason
+
+
+def test_parse_non_usd_non_cny_is_reported() -> None:
+    raw = "Demo Model\nInput €1.00 per 1M tokens\nOutput €2.00 per 1M tokens\n"
+    quote, reason = parse_price_quote(raw, DEMO_TARGET)
+    assert quote is None
+    assert reason is not None
+    assert reason.startswith("non-USD:")
+
+
+def test_parse_mixed_usd_cny_is_unparseable() -> None:
+    raw = "Demo Model\nInput $1.00 per 1M tokens\nOutput ¥2.00 per 1M tokens\n"
+    quote, reason = parse_price_quote(raw, DEMO_TARGET, fx=FxRate(0.14, TODAY, "x"))
+    assert quote is None
+    assert reason is not None
+    assert "unparseable" in reason
+
+
+def test_verify_cny_row_confirmed_with_fx() -> None:
+    fx = FxRate(0.1, TODAY, "https://example.test/fx")
+    sheet = {"demo-model": {**ROW, "in": 0.1, "out": 0.2}}
+    page = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    result = verify_rows(sheet, {PAGE_URL: page}, TODAY, pages=(DEMO_PAGE,), fx=fx)
+    assert result.unconfirmed == ()
+    assert result.rows["demo-model"]["verified"] == "2026-12-04"
+
+
+def test_verify_cny_row_stays_estimated_when_fx_missing() -> None:
+    sheet = {"demo-model": {**ROW, "in": 0.1, "out": 0.2}}
+    page = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    result = verify_rows(
+        sheet,
+        {PAGE_URL: page},
+        TODAY,
+        pages=(DEMO_PAGE,),
+        fx=None,
+        fx_reason="fx-missing: no fx.yaml",
+    )
+    assert result.unconfirmed == ("demo-model",)
+    assert result.reasons["demo-model"] == "fx-missing: no fx.yaml"
+
+
+def test_verify_cny_mismatch_within_tolerance_not_confirmed() -> None:
+    fx = FxRate(0.1, TODAY, "https://example.test/fx")
+    # 1.00 * 0.1 = 0.1, sheet says 0.2 -> 100% off
+    sheet = {"demo-model": {**ROW, "in": 0.2, "out": 0.2}}
+    page = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    result = verify_rows(sheet, {PAGE_URL: page}, TODAY, pages=(DEMO_PAGE,), fx=fx)
+    assert result.unconfirmed == ("demo-model",)
+    assert "mismatch" in result.reasons["demo-model"]
+
+
+def test_verify_cny_within_one_percent_is_confirmed() -> None:
+    fx = FxRate(0.1, TODAY, "https://example.test/fx")
+    # 1% tolerance: 0.1005 is within 1% of 0.1
+    sheet = {"demo-model": {**ROW, "in": 0.1005, "out": 0.201}}
+    page = "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+    result = verify_rows(sheet, {PAGE_URL: page}, TODAY, pages=(DEMO_PAGE,), fx=fx)
+    assert result.unconfirmed == ()
+
+
+def test_verify_fetch_fail_reason_category() -> None:
+    result = verify_rows({"demo-model": dict(ROW)}, {PAGE_URL: None}, TODAY, pages=(DEMO_PAGE,))
+    assert result.unconfirmed == ("demo-model",)
+    assert result.reasons["demo-model"].startswith("fetch-fail:")
+
+
+def test_verify_unparseable_reason_category() -> None:
+    result = verify_rows(
+        {"demo-model": dict(ROW)},
+        {PAGE_URL: "Demo Model\nAsk us for a quote.\n"},
+        TODAY,
+        pages=(DEMO_PAGE,),
+    )
+    assert result.unconfirmed == ("demo-model",)
+    assert result.reasons["demo-model"].startswith("unparseable:")
+
+
+def test_cli_source_cny_confirmed_with_fx(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sheet_path = tmp_path / "prices.yaml"
+    sheet_path.write_text(
+        "version: 1\nmodels:\n"
+        "  demo-model: {in: 0.1449, out: 0.2898, "
+        "source: https://example.test/pricing, verified: null}\n"
+    )
+    fx_path = tmp_path / "fx.yaml"
+    fx_path.write_text(
+        "usd_per_cny: 0.1449\nas_of: '2026-12-04'\nsource: https://example.test/fx\n"
+    )
+
+    def fake(_url: str) -> str | None:
+        return "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+
+    code = main(
+        [
+            "prices",
+            "--sheet",
+            str(sheet_path),
+            "--source",
+            "--fx",
+            str(fx_path),
+        ],
+        fetch=fake,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "1 verified, 0 unconfirmed" in out
+    assert "fx:" in out
+    assert "1 CNY = 0.1449 USD" in out
+    written = sheet_path.read_text()
+    assert f"verified: '{date.today().isoformat()}'" in written
+
+
+def test_cli_source_cny_stays_estimated_when_fx_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sheet_path = tmp_path / "prices.yaml"
+    sheet_path.write_text(
+        "version: 1\nmodels:\n"
+        "  demo-model: {in: 0.1449, out: 0.2898, "
+        "source: https://example.test/pricing, verified: null}\n"
+    )
+    fx_path = tmp_path / "fx.yaml"
+    fx_path.write_text("usd_per_cny: null\nas_of: null\nsource: null\n")
+
+    def fake(_url: str) -> str | None:
+        return "Demo Model\nInput ¥1.00 / 1M tokens\nOutput ¥2.00 / 1M tokens\n"
+
+    code = main(
+        ["prices", "--sheet", str(sheet_path), "--source", "--fx", str(fx_path)],
+        fetch=fake,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "fx-missing" in out
+    assert "0 verified, 1 unconfirmed" in out
+    assert "verified: null" in sheet_path.read_text()
