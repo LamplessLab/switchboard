@@ -12,7 +12,9 @@ is required by the unit tests.
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -66,6 +68,46 @@ def _json_error(message: str, type_: str, code: str | None = None) -> dict[str, 
     if code is not None:
         err["code"] = code
     return {"error": err}
+
+
+_AUTH_ENV = "SWITCHBOARD_AUTH_TOKEN"
+_BEARER_PREFIX = "Bearer "
+
+
+def _expected_token(env: Mapping[str, str]) -> str:
+    """Return the configured bearer token, or "" when unset/empty (fail-closed).
+
+    The token is read from the injected ``env`` mapping (tests) and falls back
+    to the process environment so ``SWITCHBOARD_AUTH_TOKEN`` works at runtime.
+    The value is never hardcoded, committed, or logged.
+    """
+    token = env.get(_AUTH_ENV)
+    if token is None:
+        token = os.environ.get(_AUTH_ENV, "")
+    return token or ""
+
+
+def _extract_bearer(header: str | None) -> str | None:
+    """Return the token from an ``Authorization: Bearer <token>`` header.
+
+    Returns ``None`` when the header is missing, uses the wrong scheme, or
+    carries an empty token.
+    """
+    if header is None:
+        return None
+    if not header.startswith(_BEARER_PREFIX):
+        return None
+    token = header[len(_BEARER_PREFIX) :]
+    if not token:
+        return None
+    return token
+
+
+def _token_matches(presented: str, expected: str) -> bool:
+    """Constant-time token comparison; never uses ``==``."""
+    if not expected:
+        return False
+    return hmac.compare_digest(presented, expected)
 
 
 def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
@@ -296,7 +338,29 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _authorized(self) -> bool:
+        """Constant-time bearer-token check; fail-closed when unset.
+
+        On failure emits an OpenAI-style 401 and returns ``False``. The token
+        value never appears in the response body or logs.
+        """
+        expected = _expected_token(self.config.env)
+        presented = _extract_bearer(self.headers.get("Authorization"))
+        if presented is None or not _token_matches(presented, expected):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                _json_error(
+                    "missing or invalid API key",
+                    "invalid_request_error",
+                    code="invalid_api_key",
+                ),
+            )
+            return False
+        return True
+
     def do_GET(self) -> None:
+        if not self._authorized():
+            return
         if self.path.rstrip("/") == "/v1/models":
             data = []
             for provider in self.config.providers:
@@ -313,6 +377,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
 
     def do_POST(self) -> None:
+        if not self._authorized():
+            return
         if self.path.rstrip("/") != "/v1/chat/completions":
             self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
             return

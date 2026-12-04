@@ -1,0 +1,235 @@
+"""PLAN 2.2 — bearer-token auth (single user, constant-time compare).
+
+Table-driven behaviour tests for the OpenAI-compatible proxy auth layer:
+
+- missing header -> 401
+- wrong scheme -> 401
+- wrong token -> 401 (including a near-miss, length-1-off token)
+- valid token -> 200 on both /v1/models and /v1/chat/completions
+- empty/unset SWITCHBOARD_AUTH_TOKEN -> 401 (fail-closed, no open mode)
+- no secret leakage in error responses
+
+Deterministic, no live network: the upstream HTTP call is injected.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from switchboard.prices import Price
+from switchboard.providers import Model, Provider
+from switchboard.server import ProxyConfig, make_server
+
+TOKEN = "sk-secret-token-123"
+NEAR_MISS = "sk-secret-token-12"  # length-1-off
+
+SHEET = {
+    "cheap-model": Price(0.10, 0.40, "published", "https://example/pricing", "2026-12-04"),
+}
+
+PROVIDERS = [
+    Provider(
+        name="bravo",
+        kind="remote",
+        base_url="https://bravo.example/v1",
+        models=(Model("cheap-model", frozenset({"text", "fast"})),),
+        cost_tier="free",
+        key_env="BRAVO_KEY",
+    ),
+]
+
+
+@dataclass
+class Call:
+    url: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+
+
+class FakeTransport:
+    def __init__(self, responses: list[tuple[int, dict[str, Any]]] | None = None) -> None:
+        self.responses = list(responses or [])
+        self.calls: list[Call] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        self.calls.append(Call(url=url, headers=dict(headers), body=dict(body)))
+        if not self.responses:
+            raise AssertionError("unexpected upstream call")
+        return self.responses.pop(0)
+
+
+def _start_server(env: dict[str, str] | None, transport: FakeTransport):
+    config = ProxyConfig(
+        providers=PROVIDERS,
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        env=env if env is not None else {"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": "sk-bravo"},
+        timeout_s=10.0,
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=transport)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    return server, f"http://{host}:{port}"
+
+
+def _request(
+    method: str,
+    url: str,
+    body: dict[str, Any] | None = None,
+    auth: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    if auth is not None:
+        headers["Authorization"] = auth
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+
+def _assert_unauthorized(payload: dict[str, Any]) -> None:
+    err = payload["error"]
+    assert err["type"] == "invalid_request_error"
+    assert err["code"] == "invalid_api_key"
+    assert isinstance(err["message"], str) and err["message"]
+
+
+# (label, auth header value) -> expected status on GET /v1/models
+_BAD_AUTH_CASES = [
+    ("missing header", None),
+    ("wrong scheme (Basic)", "Basic " + TOKEN),
+    ("wrong scheme (lowercase bearer)", "bearer " + TOKEN),
+    ("empty token", "Bearer "),
+    ("wrong token", "Bearer sk-wrong"),
+    ("near-miss token (length-1-off)", "Bearer " + NEAR_MISS),
+]
+
+
+def test_bad_auth_rejected_on_models() -> None:
+    for label, auth in _BAD_AUTH_CASES:
+        transport = FakeTransport()
+        server, base = _start_server(None, transport)
+        try:
+            status, payload = _request("GET", f"{base}/v1/models", auth=auth)
+            assert status == 401, f"{label}: expected 401, got {status}"
+            _assert_unauthorized(payload)
+            assert transport.calls == [], f"{label}: upstream must not be called"
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_bad_auth_rejected_on_chat_completions() -> None:
+    for label, auth in _BAD_AUTH_CASES:
+        transport = FakeTransport()
+        server, base = _start_server(None, transport)
+        try:
+            status, payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "cheap-model", "messages": [{"role": "user", "content": "hi"}]},
+                auth=auth,
+            )
+            assert status == 401, f"{label}: expected 401, got {status}"
+            _assert_unauthorized(payload)
+            assert transport.calls == [], f"{label}: upstream must not be called"
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_valid_token_allowed_on_models() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request("GET", f"{base}/v1/models", auth="Bearer " + TOKEN)
+        assert status == 200
+        assert payload["object"] == "list"
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_valid_token_allowed_on_chat_completions() -> None:
+    transport = FakeTransport(
+        [
+            (
+                200,
+                {
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "hi"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            )
+        ]
+    )
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "cheap-model", "messages": [{"role": "user", "content": "hello"}]},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200
+        assert payload["choices"][0]["message"]["content"] == "hi"
+        assert len(transport.calls) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_empty_env_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ensure the process env cannot supply a token (hermetic)
+    monkeypatch.delenv("SWITCHBOARD_AUTH_TOKEN", raising=False)
+    for env in ({"SWITCHBOARD_AUTH_TOKEN": "", "BRAVO_KEY": "sk-bravo"}, {"BRAVO_KEY": "sk-bravo"}):
+        transport = FakeTransport()
+        server, base = _start_server(env, transport)
+        try:
+            # even a "correct-looking" token is rejected when none is configured
+            status, payload = _request("GET", f"{base}/v1/models", auth="Bearer " + TOKEN)
+            assert status == 401
+            _assert_unauthorized(payload)
+            assert transport.calls == []
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+def test_no_secret_leakage_in_error_response() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    try:
+        for auth in (None, "Basic " + TOKEN, "Bearer " + NEAR_MISS, "Bearer sk-wrong"):
+            status, payload = _request("GET", f"{base}/v1/models", auth=auth)
+            assert status == 401
+            body = json.dumps(payload)
+            assert TOKEN not in body
+            assert NEAR_MISS not in body
+            # error body carries no credential material at all
+            assert "sk-" not in body
+    finally:
+        server.shutdown()
+        server.server_close()

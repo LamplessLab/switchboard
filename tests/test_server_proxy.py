@@ -17,6 +17,8 @@ from switchboard.prices import Price
 from switchboard.providers import Model, Provider
 from switchboard.server import ProxyConfig, make_server
 
+AUTH_TOKEN = "sk-secret-token-123"
+
 SHEET = {
     "cheap-model": Price(0.10, 0.40, "published", "https://example/pricing", "2026-12-04"),
     "pricey-model": Price(10.00, 30.00, "published", "https://example/pricing", "2026-12-04"),
@@ -69,7 +71,14 @@ def _start_server(**kwargs: Any):
         window_s=kwargs.pop("window_s", 3600.0),
         now=kwargs.pop("now", lambda: 1000.0),
         rng=kwargs.pop("rng", __import__("random").Random(0)),
-        env=kwargs.pop("env", {"BRAVO_KEY": "sk-bravo", "ALPHA_KEY": "sk-alpha"}),
+        env=kwargs.pop(
+            "env",
+            {
+                "SWITCHBOARD_AUTH_TOKEN": AUTH_TOKEN,
+                "BRAVO_KEY": "sk-bravo",
+                "ALPHA_KEY": "sk-alpha",
+            },
+        ),
         timeout_s=kwargs.pop("timeout_s", 10.0),
     )
     server = make_server(("127.0.0.1", 0), config, transport=kwargs.pop("transport"))
@@ -84,7 +93,7 @@ def _request(
     method: str, url: str, body: dict[str, Any] | None = None
 ) -> tuple[int, dict[str, Any]]:
     data = None if body is None else json.dumps(body).encode()
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {AUTH_TOKEN}"}
     req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
@@ -285,7 +294,10 @@ def test_malformed_json_fails_closed() -> None:
         req = urllib.request.Request(  # noqa: S310
             f"{base}/v1/chat/completions",
             data=b"{not json",
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {AUTH_TOKEN}",
+            },
             method="POST",
         )
         try:
