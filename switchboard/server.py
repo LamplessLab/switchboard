@@ -1,0 +1,413 @@
+"""PLAN 2.1 — OpenAI-compatible proxy (non-streaming).
+
+stdlib-only ``http.server``. Routes:
+- GET  /v1/models          -> OpenAI-style model list from the loaded pool
+- POST /v1/chat/completions -> select a provider, cost-gate, forward, return JSON
+
+Routing uses M1.2 capability selection and M1.3 availability choice. Cost uses
+M1.4 and fails closed: an unroutable or over-ceiling request is rejected before
+any upstream call is made. Upstream HTTP is injected for tests; no live network
+is required by the unit tests.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib import error as urlerror
+from urllib import request as urlrequest
+
+from switchboard.availability import DEFAULT_EPSILON, DEFAULT_HEALTH_FLOOR, Member, choose
+from switchboard.cost import Window, estimate_tokens, expected_cost, gate
+from switchboard.prices import Price
+from switchboard.providers import Provider
+from switchboard.routing import Candidate, RoutingError, required_class, select_models
+
+Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, dict[str, Any]]]
+Clock = Callable[[], float]
+Rng = Any  # object with random() -> float, like random.Random
+
+
+class _DeterministicRng:
+    def random(self) -> float:
+        return 0.99
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+@dataclass
+class ProxyConfig:
+    providers: Sequence[Provider]
+    sheet: Mapping[str, Price]
+    ceiling_usd: float = 1.0
+    window_s: float = 3600.0
+    now: Clock = lambda: 0.0
+    rng: Rng = None
+    env: Mapping[str, str] = field(default_factory=dict)
+    timeout_s: float = 30.0
+    health_floor: float = DEFAULT_HEALTH_FLOOR
+    epsilon: float = DEFAULT_EPSILON
+    # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
+    ledger: list[dict[str, object]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.rng is None:
+            self.rng = _DeterministicRng()
+
+
+def _json_error(message: str, type_: str, code: str | None = None) -> dict[str, Any]:
+    err: dict[str, Any] = {"message": message, "type": type_}
+    if code is not None:
+        err["code"] = code
+    return {"error": err}
+
+
+def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
+    length = int(handler.headers.get("Content-Length", "0") or "0")
+    raw = handler.rfile.read(length) if length > 0 else b""
+    if not raw:
+        raise ValueError("request body is required")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("request body must be a JSON object")
+    return payload
+
+
+def _infer_class(payload: Mapping[str, Any]) -> str:
+    explicit = payload.get("x_switchboard_class")
+    if explicit is not None:
+        if not isinstance(explicit, str):
+            raise RoutingError("x_switchboard_class must be a string")
+        return required_class({"class": explicit})
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, Mapping):
+                continue
+            content = message.get("content")
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, Mapping) and part.get("type") == "image_url":
+                        return "vision"
+    # default to text; routing requires an explicit class
+    return "text"
+
+
+def _resolve_model_name(payload: Mapping[str, Any]) -> str | None:
+    model = payload.get("model")
+    if model is None:
+        return None
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("model must be a non-empty string")
+    name = model.strip()
+    if name.lower() == "auto":
+        return None
+    return name
+
+
+def _provider_for_model(providers: Sequence[Provider], model_name: str) -> Candidate | None:
+    for provider in providers:
+        model = provider.model(model_name)
+        if model is not None:
+            return Candidate(provider=provider.name, cost_tier=provider.cost_tier, model=model)
+    return None
+
+
+def _candidates_for_class(providers: Sequence[Provider], class_name: str) -> list[Candidate]:
+    return select_models(providers, {"class": class_name})
+
+
+def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candidate:
+    class_name = _infer_class(payload)
+    requested = _resolve_model_name(payload)
+    ranked = _candidates_for_class(config.providers, class_name)
+    if requested is not None:
+        ranked = [c for c in ranked if c.model.name == requested]
+        if not ranked:
+            # model exists but doesn't satisfy class? fail closed
+            exists = _provider_for_model(config.providers, requested) is not None
+            if exists:
+                raise LookupError(f"model {requested!r} does not satisfy class {class_name!r}")
+            raise LookupError(f"no model available for request (model={requested!r})")
+    if not ranked:
+        raise LookupError(f"no model available for class {class_name!r}")
+
+    # availability choice over ranked candidates
+    members = [Member(candidate=c) for c in ranked]
+    decision = choose(
+        members,
+        now=config.now,
+        rng=config.rng,
+        health_floor=config.health_floor,
+        epsilon=config.epsilon,
+    )
+    if decision.chosen is None:
+        raise LookupError("no healthy model available")
+    chosen = decision.chosen.candidate
+    assert isinstance(chosen, Candidate)
+    return chosen
+
+
+def _estimate_request_cost(
+    config: ProxyConfig, payload: Mapping[str, Any], model_name: str
+) -> tuple[int, int, float]:
+    max_tokens = payload.get("max_tokens", 256)
+    if not _is_number(max_tokens) or float(max_tokens) < 0:
+        raise ValueError("max_tokens must be a non-negative number")
+    tokens_out = int(float(max_tokens))
+    # estimate input tokens from messages/prompt
+    text_parts: list[str] = []
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, Mapping):
+                continue
+            content = message.get("content")
+            if isinstance(content, str):
+                text_parts.append(content)
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                        text_parts.append(str(part["text"]))
+    prompt = payload.get("prompt")
+    if isinstance(prompt, str):
+        text_parts.append(prompt)
+    tokens_in = estimate_tokens("\n".join(text_parts)) if text_parts else 1
+    cost = expected_cost(tokens_in, tokens_out, model_name, sheet=config.sheet)
+    return tokens_in, tokens_out, cost
+
+
+def _check_cost_gate(
+    config: ProxyConfig, payload: Mapping[str, Any], model_name: str
+) -> tuple[int, int, float, float]:
+    tokens_in, tokens_out, projected = _estimate_request_cost(config, payload, model_name)
+    now = config.now()
+    window = Window(start=now - config.window_s, end=now, now=now)
+    # include this request in the projection
+    request_record = {
+        "model": model_name,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "ts": now,
+    }
+    allowed, total = gate(
+        [*config.ledger, request_record], config.ceiling_usd, window, sheet=config.sheet
+    )
+    if not allowed:
+        raise PermissionError(
+            f"spend ceiling exceeded: projected ${total:.6f} > ${float(config.ceiling_usd):.6f}"
+        )
+    return tokens_in, tokens_out, projected, total
+
+
+def _provider_by_name(providers: Sequence[Provider], name: str) -> Provider:
+    for provider in providers:
+        if provider.name == name:
+            return provider
+    raise LookupError(f"unknown provider {name!r}")
+
+
+def _http_transport(
+    url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(body).encode("utf-8")
+    req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
+    try:
+        with urlrequest.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(payload, dict):
+                return resp.status, {
+                    "error": {
+                        "message": "upstream returned non-object JSON",
+                        "type": "upstream_error",
+                    }
+                }
+            return resp.status, payload
+    except urlerror.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = {
+                "error": {
+                    "message": raw or str(exc),
+                    "type": "upstream_error",
+                    "code": str(exc.code),
+                }
+            }
+        if not isinstance(payload, dict):
+            payload = {
+                "error": {
+                    "message": raw or str(exc),
+                    "type": "upstream_error",
+                    "code": str(exc.code),
+                }
+            }
+        return exc.code, payload
+    except (urlerror.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return 502, {"error": {"message": str(exc)[:500], "type": "upstream_error"}}
+
+
+def _normalize_upstream_response(payload: dict[str, Any], model_name: str) -> dict[str, Any]:
+    # Ensure minimal OpenAI-shaped response fields exist.
+    out = dict(payload)
+    out.setdefault("object", "chat.completion")
+    out.setdefault("model", model_name)
+    choices = out.get("choices")
+    if not isinstance(choices, list):
+        out["choices"] = []
+    return out
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "switchboard/0.1"
+    sys_version = ""
+
+    @property
+    def config(self) -> ProxyConfig:
+        server = self.server
+        assert isinstance(server, ProxyServer)
+        return server.proxy_config
+
+    @property
+    def transport(self) -> Transport:
+        server = self.server
+        assert isinstance(server, ProxyServer)
+        return server.transport
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        # keep tests quiet; no secrets
+        return
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        if self.path.rstrip("/") == "/v1/models":
+            data = []
+            for provider in self.config.providers:
+                for model in provider.models:
+                    data.append(
+                        {
+                            "id": model.name,
+                            "object": "model",
+                            "owned_by": provider.name,
+                        }
+                    )
+            self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+
+    def do_POST(self) -> None:
+        if self.path.rstrip("/") != "/v1/chat/completions":
+            self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+            return
+        try:
+            payload = _read_json_body(self)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            return
+
+        try:
+            candidate = _select_candidate(self.config, payload)
+        except RoutingError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "routing_error"))
+            return
+        except LookupError as exc:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, _json_error(str(exc), "routing_error"))
+            return
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            return
+
+        model_name = candidate.model.name
+        try:
+            tokens_in, tokens_out, _projected, _total = _check_cost_gate(
+                self.config, payload, model_name
+            )
+        except PermissionError as exc:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                _json_error(str(exc), "cost_limit", code="spend_ceiling_exceeded"),
+            )
+            return
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            return
+
+        provider = _provider_by_name(self.config.providers, candidate.provider)
+        key = provider.resolve_key(dict(self.config.env))
+        url = provider.base_url.rstrip("/") + "/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+
+        forward = dict(payload)
+        forward["model"] = model_name
+        # non-streaming only
+        forward["stream"] = False
+
+        try:
+            status, upstream = self.transport(url, headers, forward, self.config.timeout_s)
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                _json_error(f"upstream request failed: {type(exc).__name__}", "upstream_error"),
+            )
+            return
+
+        if not isinstance(upstream, dict):
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                _json_error("upstream returned non-object JSON", "upstream_error"),
+            )
+            return
+
+        # Record projected spend after a forward attempt.
+        self.config.ledger.append(
+            {
+                "model": model_name,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "ts": self.config.now(),
+            }
+        )
+
+        if status >= 400:
+            # pass through upstream JSON error
+            if "error" not in upstream:
+                upstream = _json_error(str(upstream), "upstream_error", code=str(status))
+            self._send_json(status, upstream)
+            return
+
+        self._send_json(status, _normalize_upstream_response(upstream, model_name))
+
+
+class ProxyServer(ThreadingHTTPServer):
+    def __init__(self, server_address: tuple[str, int], config: ProxyConfig, transport: Transport):
+        super().__init__(server_address, _Handler)
+        self.proxy_config = config
+        self.transport = transport
+
+
+def make_server(
+    server_address: tuple[str, int],
+    config: ProxyConfig,
+    *,
+    transport: Transport | None = None,
+) -> ProxyServer:
+    return ProxyServer(server_address, config, transport or _http_transport)

@@ -1,0 +1,314 @@
+"""PLAN 2.1 — OpenAI-compatible proxy (non-streaming).
+
+Deterministic, no live network: the upstream HTTP call is injected as a
+transport callable. The server runs on a local ephemeral port in a thread.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from switchboard.prices import Price
+from switchboard.providers import Model, Provider
+from switchboard.server import ProxyConfig, make_server
+
+SHEET = {
+    "cheap-model": Price(0.10, 0.40, "published", "https://example/pricing", "2026-12-04"),
+    "pricey-model": Price(10.00, 30.00, "published", "https://example/pricing", "2026-12-04"),
+}
+
+
+def _provider(name: str, tier: str, models: list[tuple[str, frozenset[str]]]) -> Provider:
+    return Provider(
+        name=name,
+        kind="remote",
+        base_url=f"https://{name}.example/v1",
+        models=tuple(Model(model_name, caps) for model_name, caps in models),
+        cost_tier=tier,
+        key_env=f"{name.upper()}_KEY",
+    )
+
+
+POOL = [
+    _provider("bravo", "free", [("cheap-model", frozenset({"text", "fast"}))]),
+    _provider("alpha", "premium", [("pricey-model", frozenset({"text", "vision", "long"}))]),
+]
+
+
+@dataclass
+class Call:
+    url: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+
+
+class FakeTransport:
+    def __init__(self, responses: list[tuple[int, dict[str, Any]]] | None = None) -> None:
+        self.responses = list(responses or [])
+        self.calls: list[Call] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        self.calls.append(Call(url=url, headers=dict(headers), body=dict(body)))
+        if not self.responses:
+            raise AssertionError("unexpected upstream call")
+        return self.responses.pop(0)
+
+
+def _start_server(**kwargs: Any):
+    config = ProxyConfig(
+        providers=kwargs.pop("providers", POOL),
+        sheet=kwargs.pop("sheet", SHEET),
+        ceiling_usd=kwargs.pop("ceiling_usd", 10.0),
+        window_s=kwargs.pop("window_s", 3600.0),
+        now=kwargs.pop("now", lambda: 1000.0),
+        rng=kwargs.pop("rng", __import__("random").Random(0)),
+        env=kwargs.pop("env", {"BRAVO_KEY": "sk-bravo", "ALPHA_KEY": "sk-alpha"}),
+        timeout_s=kwargs.pop("timeout_s", 10.0),
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=kwargs.pop("transport"))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    base = f"http://{host}:{port}"
+    return server, base
+
+
+def _request(
+    method: str, url: str, body: dict[str, Any] | None = None
+) -> tuple[int, dict[str, Any]]:
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+
+def test_models_lists_pool() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request("GET", f"{base}/v1/models")
+        assert status == 200
+        assert payload["object"] == "list"
+        ids = [item["id"] for item in payload["data"]]
+        assert ids == ["cheap-model", "pricey-model"]
+        assert all(item["object"] == "model" for item in payload["data"])
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_chat_completions_routes_and_forwards() -> None:
+    transport = FakeTransport(
+        [
+            (
+                200,
+                {
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "hi"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+                },
+            )
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "cheap-model", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 200
+        assert payload["choices"][0]["message"]["content"] == "hi"
+        assert len(transport.calls) == 1
+        call = transport.calls[0]
+        assert call.url == "https://bravo.example/v1/chat/completions"
+        auth = call.headers.get("Authorization") or call.headers.get("authorization")
+        assert auth == "Bearer sk-bravo"
+        assert call.body["model"] == "cheap-model"
+        assert call.body["messages"][0]["content"] == "hello"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_chat_completions_selects_by_capability_class() -> None:
+    transport = FakeTransport(
+        [
+            (
+                200,
+                {
+                    "id": "chatcmpl-v",
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "seen"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            )
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "what is this"},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": "data:image/png;base64,abc"},
+                            },
+                        ],
+                    }
+                ],
+            },
+        )
+        assert status == 200
+        assert payload["choices"][0]["message"]["content"] == "seen"
+        assert transport.calls[0].body["model"] == "pricey-model"
+        assert transport.calls[0].url == "https://alpha.example/v1/chat/completions"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_unroutable_request_fails_closed() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {
+                "model": "auto",
+                "messages": [{"role": "user", "content": "hi"}],
+                "x_switchboard_class": "audio",
+            },
+        )
+        assert status == 400
+        assert payload["error"]["type"] == "routing_error"
+        assert "audio" in payload["error"]["message"]
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_no_capable_model_fails_closed() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {
+                "model": "auto",
+                "messages": [{"role": "user", "content": "hi"}],
+                "x_switchboard_class": "default",
+            },
+        )
+        assert status == 503
+        assert payload["error"]["type"] == "routing_error"
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_cost_gate_rejects_before_upstream() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport, ceiling_usd=0.0)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "cheap-model", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 429
+        assert payload["error"]["type"] == "cost_limit"
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_upstream_error_passed_through() -> None:
+    transport = FakeTransport(
+        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "cheap-model", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 502
+        assert payload["error"]["message"] == "bad gateway"
+        assert len(transport.calls) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_malformed_json_fails_closed() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport)
+    try:
+        req = urllib.request.Request(  # noqa: S310
+            f"{base}/v1/chat/completions",
+            data=b"{not json",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5)  # noqa: S310
+            raise AssertionError("expected HTTPError")
+        except urllib.error.HTTPError as e:
+            status = e.code
+            payload = json.loads(e.read().decode())
+        assert status == 400
+        assert payload["error"]["type"] == "invalid_request_error"
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_unknown_path_404() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request("GET", f"{base}/nope")
+        assert status == 404
+        assert payload["error"]["type"] == "not_found"
+    finally:
+        server.shutdown()
+        server.server_close()
