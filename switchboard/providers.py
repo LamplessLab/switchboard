@@ -1,0 +1,263 @@
+"""M1.1 — the provider record: schema, validation, env-only key resolution.
+
+A provider is described by the four axes the router needs (README.md "Model"):
+what it *is* (name, kind, base_url), what it *serves* (models + capability
+classes), what it *costs* (tier), and *how it authenticates* (an env var name).
+
+Design rules this module enforces:
+
+* **Fail closed.** A malformed record raises ``ValidationError`` naming every
+  problem. Nothing is defaulted, nothing is guessed, no half-loaded pool.
+* **No unknown fields.** A typo in a config key is an error, not a silent
+  no-op that quietly drops a provider's price tier.
+* **Keys are names, never values.** A record carries ``key_env`` — the *name*
+  of an environment variable. Resolution reads ``os.environ`` (or an injected
+  mapping) at call time; nothing here reads or writes a key file, and no
+  resolved key is ever stored on a provider, returned in a repr, or logged.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+KIND_LOCAL = "local"
+KIND_REMOTE = "remote"
+KINDS = frozenset({KIND_LOCAL, KIND_REMOTE})
+
+# The capability classes a model may declare. Fixed set: routing matches
+# requirements against these names, so an unknown class is a config bug.
+CAPABILITY_CLASSES = frozenset({"text", "vision", "long", "fast", "default"})
+
+# Cost tiers, ordered cheapest first. Routing compares tiers; it never invents
+# a price for a model the sheet does not name.
+COST_TIERS = ("free", "cheap", "mid", "premium")
+
+_PROVIDER_FIELDS = frozenset({"name", "kind", "base_url", "models", "cost_tier", "key_env"})
+_MODEL_FIELDS = frozenset({"name", "capabilities"})
+_REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env"}
+
+
+class ValidationError(ValueError):
+    """A provider record (or a whole file of them) does not match the schema."""
+
+
+def _is_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+@dataclass(frozen=True)
+class Model:
+    """One model a provider serves, with the classes it can satisfy."""
+
+    name: str
+    capabilities: frozenset[str] = frozenset({"default"})
+
+    def __post_init__(self) -> None:
+        if not _is_str(self.name):
+            raise ValidationError(f"model: name must be a non-empty string, got {self.name!r}")
+        if not isinstance(self.capabilities, frozenset):
+            raise ValidationError(
+                f"model {self.name!r}: capabilities must be a frozenset of classes, "
+                f"got {type(self.capabilities).__name__}"
+            )
+        if not self.capabilities:
+            raise ValidationError(f"model {self.name!r}: capabilities must name at least one class")
+        unknown = sorted(self.capabilities - CAPABILITY_CLASSES)
+        if unknown:
+            raise ValidationError(
+                f"model {self.name!r}: unknown capability class(es) {unknown}; "
+                f"allowed: {sorted(CAPABILITY_CLASSES)}"
+            )
+
+    def has(self, capability: str) -> bool:
+        """True when this model can serve a request in ``capability``."""
+        return capability in self.capabilities
+
+
+@dataclass(frozen=True)
+class Provider:
+    """A validated upstream: what it is, what it serves, what it costs.
+
+    ``key_env`` is the *name* of the environment variable holding this
+    provider's API key. The key itself is never a field, so it cannot leak
+    through ``repr``, ``asdict``, a log line, or a ``.yaml`` dump.
+    """
+
+    name: str
+    kind: str
+    base_url: str
+    models: tuple[Model, ...]
+    cost_tier: str
+    key_env: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValidationError(f"provider: name must be a non-empty string, got {self.name!r}")
+        if self.kind not in KINDS:
+            raise ValidationError(
+                f"provider {self.name!r}: kind must be one of {sorted(KINDS)}, got {self.kind!r}"
+            )
+        if not isinstance(self.base_url, str) or not self.base_url.strip():
+            raise ValidationError(f"provider {self.name!r}: base_url must be a non-empty string")
+        if not isinstance(self.models, tuple) or not self.models:
+            raise ValidationError(f"provider {self.name!r}: models must be a non-empty list")
+        if not all(isinstance(model, Model) for model in self.models):
+            raise ValidationError(f"provider {self.name!r}: models must contain Model entries")
+        if self.cost_tier not in COST_TIERS:
+            raise ValidationError(
+                f"provider {self.name!r}: cost_tier must be one of {list(COST_TIERS)}, "
+                f"got {self.cost_tier!r}"
+            )
+        if self.key_env is not None and (
+            not isinstance(self.key_env, str) or not self.key_env.strip()
+        ):
+            raise ValidationError(
+                f"provider {self.name!r}: key_env must be a non-empty env var name or null"
+            )
+
+    def model(self, name: str) -> Model | None:
+        """The model with this exact name, or None."""
+        for model in self.models:
+            if model.name == name:
+                return model
+        return None
+
+    def resolve_key(self, env: Mapping[str, str] | None = None) -> str | None:
+        """The API key from the environment, or None when unset/unconfigured.
+
+        Fail closed: a provider with no ``key_env``, or one whose variable is
+        unset or empty, resolves to None — the caller must treat that as
+        "unusable", never as "no auth needed". The resolved value is returned
+        to the caller and stored nowhere.
+        """
+        if not self.key_env:
+            return None
+        source = os.environ if env is None else env
+        return source.get(self.key_env) or None
+
+
+def _parse_model(raw: object, where: str) -> Model:
+    if not isinstance(raw, dict):
+        raise ValidationError(f"{where}: model entry must be a mapping, got {type(raw).__name__}")
+    unknown = sorted(set(raw) - _MODEL_FIELDS)
+    if unknown:
+        raise ValidationError(f"{where}: unknown model field(s) {unknown}")
+    if "name" not in raw:
+        raise ValidationError(f"{where}: missing required field 'name'")
+    name = raw["name"]
+    if not _is_str(name):
+        raise ValidationError(f"{where}: 'name' must be a non-empty string, got {name!r}")
+    caps_raw = raw.get("capabilities", ["default"])
+    if isinstance(caps_raw, str) or not isinstance(caps_raw, list):
+        raise ValidationError(f"{where}: 'capabilities' must be a list of classes")
+    if not caps_raw:
+        raise ValidationError(f"{where}: 'capabilities' must not be empty")
+    caps: set[str] = set()
+    for cap in caps_raw:
+        if not isinstance(cap, str):
+            raise ValidationError(f"{where}: capability entries must be strings, got {cap!r}")
+        if cap not in CAPABILITY_CLASSES:
+            raise ValidationError(
+                f"{where}: unknown capability class {cap!r}; allowed: {sorted(CAPABILITY_CLASSES)}"
+            )
+        caps.add(cap)
+    return Model(name, frozenset(caps))
+
+
+def _parse_provider(raw: object, where: str) -> Provider:
+    if not isinstance(raw, dict):
+        raise ValidationError(
+            f"{where}: provider entry must be a mapping, got {type(raw).__name__}"
+        )
+    unknown = sorted(set(raw) - _PROVIDER_FIELDS)
+    if unknown:
+        raise ValidationError(f"{where}: unknown field(s) {unknown}")
+    missing = sorted(_REQUIRED_PROVIDER_FIELDS - set(raw))
+    if missing:
+        raise ValidationError(f"{where}: missing required field(s) {missing}")
+
+    name = raw["name"]
+    if not _is_str(name):
+        raise ValidationError(f"{where}: 'name' must be a non-empty string, got {name!r}")
+    kind = raw["kind"]
+    if not isinstance(kind, str):
+        raise ValidationError(f"{where}: 'kind' must be a string, got {kind!r}")
+    base_url = raw["base_url"]
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValidationError(f"{where}: 'base_url' must be a non-empty string, got {base_url!r}")
+    cost_tier = raw["cost_tier"]
+    if not isinstance(cost_tier, str):
+        raise ValidationError(f"{where}: 'cost_tier' must be a string, got {cost_tier!r}")
+
+    models_raw = raw["models"]
+    if not isinstance(models_raw, list):
+        raise ValidationError(f"{where}: 'models' must be a list, got {type(models_raw).__name__}")
+    if not models_raw:
+        raise ValidationError(f"{where}: 'models' must not be empty")
+    models = tuple(
+        _parse_model(entry, f"{where} models[{index}]") for index, entry in enumerate(models_raw)
+    )
+
+    key_env = raw.get("key_env")
+    if key_env is not None and (not isinstance(key_env, str) or not key_env.strip()):
+        raise ValidationError(f"{where}: 'key_env' must be a non-empty env var name or null")
+
+    return Provider(
+        name=name,
+        kind=kind,
+        base_url=base_url.strip(),
+        models=models,
+        cost_tier=cost_tier,
+        key_env=key_env,
+    )
+
+
+def parse_providers(raw: object) -> list[Provider]:
+    """Validate a provider collection (mapping or list) into ``Provider``s.
+
+    Accepts either the file shape (``{"providers": [...]}``) or a bare list.
+    Every problem is collected before raising, so one run names all of them.
+    """
+    if isinstance(raw, dict):
+        if set(raw) - {"providers"}:
+            raise ValidationError(f"unknown top-level field(s) {sorted(set(raw) - {'providers'})}")
+        raw = raw.get("providers")
+    if not isinstance(raw, list):
+        raise ValidationError(f"providers must be a list, got {type(raw).__name__}")
+
+    errors: list[str] = []
+    providers: list[Provider] = []
+    seen: dict[str, int] = {}
+    for index, entry in enumerate(raw):
+        where = f"providers[{index}]"
+        try:
+            provider = _parse_provider(entry, where)
+        except ValidationError as error:
+            errors.append(str(error))
+            continue
+        if provider.name in seen:
+            errors.append(
+                f"{where}: duplicate provider name {provider.name!r} "
+                f"(first seen at providers[{seen[provider.name]}])"
+            )
+            continue
+        seen[provider.name] = index
+        providers.append(provider)
+    if errors:
+        raise ValidationError("; ".join(errors))
+    return providers
+
+
+def load_providers(path: Path | str) -> list[Provider]:
+    """Read and validate a provider YAML file. Never partially loads."""
+    text = Path(path).read_text()
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise ValidationError(f"{path}: invalid YAML: {error}") from error
+    return parse_providers(raw)
