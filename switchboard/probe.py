@@ -18,6 +18,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -40,7 +41,7 @@ class ProviderSpec:
     api_key: str | None = None
 
 
-def load_providers(cfg: dict) -> list[ProviderSpec]:
+def load_providers(cfg: dict[str, Any]) -> list[ProviderSpec]:
     """Enumerate `providers` from the config dict; skip malformed entries."""
     specs: list[ProviderSpec] = []
     for name, raw in (cfg.get("providers") or {}).items():
@@ -49,9 +50,20 @@ def load_providers(cfg: dict) -> list[ProviderSpec]:
         api = str(raw.get("api") or "").rstrip("/")
         default_model = str(raw.get("default_model") or "")
         models = tuple(str(m) for m in raw.get("models") or [])
+        key_env = raw.get("key_env")
+        api_key = raw.get("api_key")
         if not api or not default_model:
             continue
-        specs.append(ProviderSpec(str(name), api, default_model, models))
+        specs.append(
+            ProviderSpec(
+                str(name),
+                api,
+                default_model,
+                models,
+                key_env=key_env if isinstance(key_env, str) else None,
+                api_key=api_key if isinstance(api_key, str) and api_key else None,
+            )
+        )
     return specs
 
 
@@ -90,7 +102,7 @@ def ping(
     key: str | None,
     timeout: float = PING_TIMEOUT_S,
     http: HttpFn | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """One 1-token ping; always returns a record, never raises."""
     fn = http or _http_post
     start = time.monotonic()
@@ -113,13 +125,13 @@ def run_probe(
     limit: int = MAX_ENDPOINTS,
     http: HttpFn | None = None,
     env: dict[str, str] | None = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Probe up to `limit` providers concurrently and write the JSON record."""
     cfg = yaml.safe_load(config_path.read_text())
     specs = load_providers(cfg)[:limit]
     env = env if env is not None else dict(os.environ)
 
-    results: list[dict] = []
+    results: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(specs)))) as pool:
         futs = [pool.submit(ping, s, resolve_key(s, env), timeout, http) for s in specs]
         for f in futs:
@@ -131,7 +143,7 @@ def run_probe(
     return results
 
 
-def summarize(results: list[dict]) -> list[str]:
+def summarize(results: list[dict[str, Any]]) -> list[str]:
     lines = []
     for r in results:
         status = "alive" if r["alive"] else "DEAD"
