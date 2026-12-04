@@ -1,0 +1,24 @@
+Describe what is shown in this photograph of a city street.
+Identify the main object in this image and its likely purpose.
+Read and transcribe any visible text in this screenshot.
+Explain what emotion the person in this picture appears to express.
+Count the number of people visible in this image.
+Describe the colour palette used in this chart.
+What kind of animal is depicted in this drawing?
+Summarise the scene in this painting in two sentences.
+Identify whether this image shows a landscape or a portrait.
+Describe the layout of this user-interface mockup.
+What is the likely time of day in this outdoor photo?
+Point out any text that looks like an error message here.
+Describe the difference between these two product photos.
+Identify the brand logo visible in this image.
+What object is in the foreground of this picture?
+Describe the weather conditions shown in this photo.
+Read the table in this image and report the top row.
+Explain what this diagram is trying to communicate.
+Identify any faces and their approximate positions.
+Describe the food items visible on this plate.
+What is the text on this street sign?
+Classify this image as either a receipt, a form, or a poster.
+Describe the dominant shapes in this abstract artwork.
+Identify the vehicle type shown in this photograph.

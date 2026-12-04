@@ -1,0 +1,24 @@
+Here is a long transcript of a team meeting; summarise the key decisions and action items.
+Read this multi-page contract excerpt and list every obligation placed on the buyer.
+Given this extended product review thread, extract the three most common complaints.
+Analyse this long server log and describe the sequence of failures.
+Summarise the argument of this lengthy essay in a short paragraph.
+From this full research paper abstract set, identify the shared methodology.
+Read this chapter of a novel and describe how the protagonist changes.
+Extract every date mentioned in this long project timeline.
+Given this extended changelog, group the entries by theme.
+Summarise the opposing viewpoints in this long debate transcript.
+From this detailed API specification, list all required request headers.
+Read this lengthy policy document and state who it applies to.
+Identify any contradictions within this long technical report.
+Summarise the main findings of this multi-section study.
+From this extended customer feedback dump, find the top feature requests.
+Describe the chronological order of events in this long incident report.
+Extract all monetary figures from this detailed financial statement.
+Summarise the tutorial in this long guide into five bullet steps.
+Read this complete meeting minutes file and list open questions.
+Given this long legal notice, explain the deadline in plain terms.
+Identify the core thesis of this extended opinion piece.
+From this large FAQ page, answer how refunds are handled.
+Summarise the trade-offs described across this long design doc.
+Extract every named person from this lengthy interview transcript.
