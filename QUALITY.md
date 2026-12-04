@@ -3,6 +3,12 @@
 The plan says *what* to build. This file says what the result has to be like.
 Both are gates: a slice that works but is heavy, flaky, or off-plan does not land.
 
+**Standing instruction from LamplessLab:** if a thing can be made fast and lightweight,
+make it so — even when that costs extra effort during development. That effort
+compounds; a slower design compounds too, in the wrong direction. Choose the
+cheaper data structure, the smaller dependency, the fewer moving parts, now.
+"Works fine" is not the bar while the codebase is still small enough to shape.
+
 ## Lightweight
 
 - Runtime dependencies: at most 4, each justified in `DECISIONS.md`. Prefer stdlib.
