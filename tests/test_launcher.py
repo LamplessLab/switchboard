@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from switchboard import launcher
+from switchboard.cli import main
 from switchboard.config import load_config
 from switchboard.providers import ValidationError
+from switchboard.server import ProxyConfig
 
 VALID = {
     "providers": [
@@ -41,6 +44,43 @@ def test_valid_config_loads_runtime_settings(tmp_path: Path) -> None:
     assert config.ceiling_usd == 3.0
     assert config.window_s == 3600.0
     assert config.env == {"SWITCHBOARD_AUTH_TOKEN": "test-token"}
+
+
+def test_serve_cli_runs_launcher_and_closes_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write_config(tmp_path, VALID)
+    monkeypatch.setenv("SWITCHBOARD_AUTH_TOKEN", "test-token")
+    calls: list[object] = []
+
+    class FakeServer:
+        def serve_forever(self) -> None:
+            calls.append("serve_forever")
+
+        def server_close(self) -> None:
+            calls.append("server_close")
+
+    def fake_make_server(address: tuple[str, int], config: object) -> FakeServer:
+        calls.extend((address, config))
+        return FakeServer()
+
+    monkeypatch.setattr(launcher, "make_server", fake_make_server)
+
+    assert main(["serve", "--config", str(path)]) == 0
+    assert calls[0] == ("127.0.0.1", 8000)
+    assert isinstance(calls[1], ProxyConfig)
+    assert calls[1].ceiling_usd == 3.0
+    assert calls[2:] == ["serve_forever", "server_close"]
+
+
+def test_serve_cli_prints_validation_error_and_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write_config(tmp_path, VALID)
+    monkeypatch.delenv("SWITCHBOARD_AUTH_TOKEN", raising=False)
+
+    assert main(["serve", "--config", str(path)]) == 2
+    assert "SWITCHBOARD_AUTH_TOKEN must be set" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
