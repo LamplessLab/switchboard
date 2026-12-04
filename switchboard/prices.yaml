@@ -4,25 +4,25 @@
 version: 1
 updated: 2026-12-04
 models:
-  deepseek-v4-flash: {in: 0.14, out: 0.28, source: siliconflow.cn/pricing}
-  deepseek-v4-flash-vision-exp: {in: 0.14, out: 0.28, source: siliconflow.cn/pricing}
-  deepseek-v4.1-flash: {in: 0.14, out: 0.28, source: siliconflow.cn/pricing}
-  deepseek-v4-pro: {in: 0.55, out: 2.19, source: siliconflow.cn/pricing}
-  deepseek-v3: {in: 0.27, out: 1.10, source: siliconflow.cn/pricing}
-  gemini-3.8-flash: {in: 0.30, out: 2.50, source: ai.google.dev/pricing}
-  gemini-3.8-pro: {in: 1.25, out: 10.00, source: ai.google.dev/pricing}
-  claude-fable-5: {in: 3.00, out: 15.00, source: anthropic.com/pricing}
-  claude-sonnet-5: {in: 3.00, out: 15.00, source: anthropic.com/pricing}
-  mercury-3: {in: 0.25, out: 0.75, source: inceptionlabs.ai/pricing}
-  beam-1.0-501b: {in: 0.90, out: 2.70, source: reflection.ai/pricing}
-  kimi-k3.1-pro: {in: 0.60, out: 2.50, source: moonshot.cn/pricing}
-  minimax-m2.7: {in: 0.30, out: 1.20, source: minimax.io/pricing}
-  mistral-large-4: {in: 2.00, out: 6.00, source: mistral.ai/pricing}
-  nemotron-3.5-bolt-e4b: {in: 0.05, out: 0.20, source: build.nvidia.com/pricing}
-  ergo-1.0: {in: 0.00, out: 0.00, source: numes.ai/pricing}
-  xing4.1-preview: {in: 0.30, out: 1.20, source: siliconflow.cn/pricing}
-  hy4-turbo: {in: 0.14, out: 0.56, source: tencentmaas.com/pricing}
-  coding-router-preview: {in: 0.50, out: 2.00, source: arena.ai/pricing}
-  claude-coding-router-preview: {in: 0.50, out: 2.00, source: arena.ai/pricing}
-  gpt-5-mini: {in: 0.25, out: 2.00, source: openai.com/api/pricing}
-  gpt-5: {in: 1.25, out: 10.00, source: openai.com/api/pricing}
+  deepseek-v4-flash: {in: 0.14, out: 0.28, source: https://siliconflow.cn/pricing, verified: null}
+  deepseek-v4-flash-vision-exp: {in: 0.14, out: 0.28, source: https://siliconflow.cn/pricing, verified: null}
+  deepseek-v4.1-flash: {in: 0.14, out: 0.28, source: https://siliconflow.cn/pricing, verified: null}
+  deepseek-v4-pro: {in: 0.55, out: 2.19, source: https://siliconflow.cn/pricing, verified: null}
+  deepseek-v3: {in: 0.27, out: 1.10, source: https://siliconflow.cn/pricing, verified: null}
+  gemini-3.8-flash: {in: 0.30, out: 2.50, source: https://ai.google.dev/pricing, verified: null}
+  gemini-3.8-pro: {in: 1.25, out: 10.00, source: https://ai.google.dev/pricing, verified: null}
+  claude-fable-5: {in: 3.00, out: 15.00, source: https://anthropic.com/pricing, verified: null}
+  claude-sonnet-5: {in: 3.00, out: 15.00, source: https://anthropic.com/pricing, verified: null}
+  mercury-3: {in: 0.25, out: 0.75, source: https://inceptionlabs.ai/pricing, verified: null}
+  beam-1.0-501b: {in: 0.90, out: 2.70, source: https://reflection.ai/pricing, verified: null}
+  kimi-k3.1-pro: {in: 0.60, out: 2.50, source: https://moonshot.cn/pricing, verified: null}
+  minimax-m2.7: {in: 0.30, out: 1.20, source: https://minimax.io/pricing, verified: null}
+  mistral-large-4: {in: 2.00, out: 6.00, source: https://mistral.ai/pricing, verified: null}
+  nemotron-3.5-bolt-e4b: {in: 0.05, out: 0.20, source: https://build.nvidia.com/pricing, verified: null}
+  ergo-1.0: {in: 0.00, out: 0.00, source: https://numes.ai/pricing, verified: null}
+  xing4.1-preview: {in: 0.30, out: 1.20, source: https://siliconflow.cn/pricing, verified: null}
+  hy4-turbo: {in: 0.14, out: 0.56, source: https://tencentmaas.com/pricing, verified: null}
+  coding-router-preview: {in: 0.50, out: 2.00, source: https://arena.ai/pricing, verified: null}
+  claude-coding-router-preview: {in: 0.50, out: 2.00, source: https://arena.ai/pricing, verified: null}
+  gpt-5-mini: {in: 0.25, out: 2.00, source: https://openai.com/api/pricing, verified: null}
+  gpt-5: {in: 1.25, out: 10.00, source: https://openai.com/api/pricing, verified: null}

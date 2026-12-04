@@ -26,24 +26,35 @@ def build_parser() -> argparse.ArgumentParser:
     prices = sub.add_parser("prices", help="price a probe file in place (PLAN 0.2)")
     prices.add_argument("--probe", default=str(DEFAULT_OUT))
     prices.add_argument("--sheet", default=str(DEFAULT_SHEET))
+    prices.add_argument(
+        "--audit",
+        action="store_true",
+        help="report sheet rows still unverified (count + names)",
+    )
 
     sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.1)")
     return p
 
 
-def _cmd_prices(probe_path: Path, sheet_path: Path) -> int:
-    from .prices import attach_prices, load_sheet, price_table
+def _cmd_prices(probe_path: Path, sheet_path: Path, *, audit: bool = False) -> int:
+    from .prices import attach_prices, load_sheet, price_table, unverified_rows
 
     if not probe_path.exists():
         print(f"no probe file at {probe_path} — run `lampd probe` first", file=sys.stderr)
         return 2
+    sheet = load_sheet(sheet_path)
     records = json.loads(probe_path.read_text())
-    priced = attach_prices(records, load_sheet(sheet_path))
+    priced = attach_prices(records, sheet)
     probe_path.write_text(json.dumps(priced, indent=1))
     for line in price_table(priced):
         print(line)
     estimated = sum(1 for r in priced if r["price_source"] == "estimated")
     print(f"{len(priced)} priced ({estimated} estimated) -> {probe_path}")
+    if audit:
+        missing = unverified_rows(sheet)
+        print(f"unverified sheet rows: {len(missing)}")
+        for name in missing:
+            print(f"  - {name}")
     return 0
 
 
@@ -64,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(results) - dead}/{len(results)} alive -> {args.out}")
         return 0
     if args.cmd == "prices":
-        return _cmd_prices(Path(args.probe), Path(args.sheet))
+        return _cmd_prices(Path(args.probe), Path(args.sheet), audit=args.audit)
     if args.cmd == "serve":
         print("serve not implemented yet — PLAN.md 2.1", file=sys.stderr)
         return 3
