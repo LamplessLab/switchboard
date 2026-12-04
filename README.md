@@ -62,10 +62,43 @@ No eval set, no adaptive routing. That's a hard prerequisite, not a nice-to-have
 
 ## Non-goals
 
-- Not a hosted service. Single user, single machine, one bearer token.
 - Not a model trainer or a fine-tuning pipeline.
 - Not a benchmark suite.
 - Not a replacement for an agent's own fallback chain — the switchboard is the first hop, the local chain is the last resort.
+
+## Deployment
+
+The product is deployable in two ways, and both matter:
+
+Self-host (single user or a small group)
+
+```
+pip install switchboard
+lampd serve --config switchboard.yaml
+```
+
+```
+docker run lampless/switchboard:latest serve --config switchboard.yaml
+```
+
+`switchboard.yaml` lists upstreams (OpenAI, DeepSeek, SiliconFlow, Ollama, vLLM,
+LM Studio — any OpenAI-compatible `base_url`), an auth mode (`single` = one bearer
+token, `keys` = per-user API keys), and spend caps. Keys are read from the
+environment at boot and never written to disk.
+
+Hosted (router.lampless.cn)
+
+A Cloudflare-tunneled instance behind subdomain `router.lampless.cn`, per-user
+API keys, per-user spend caps, and the same golden eval set running nightly
+against the deployed pool. The hosted instance is just the self-hosted config
+with auth in `keys` mode.
+
+Upstream contract: OpenAI-compatible chat completions only. Anything that speaks
+that protocol is a provider — that is what makes local models (Ollama, vLLM)
+first-class citizens instead of a special case.
+
+Multi-tenancy changes the model slightly: spend ceilings and quality floors are
+per-user/per-deployment, not global. The routing math does not change.
 
 ## Prior art
 
