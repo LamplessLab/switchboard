@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "switchboard"
+version = "0.0.1"
+description = "Adaptive LLM switchboard: capability-aware routing with live failover"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+lampd = "switchboard.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["switchboard*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

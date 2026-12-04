@@ -1,0 +1,2 @@
+[console_scripts]
+lampd = switchboard.cli:main

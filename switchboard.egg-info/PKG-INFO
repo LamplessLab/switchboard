@@ -1,0 +1,7 @@
+Metadata-Version: 2.4
+Name: switchboard
+Version: 0.0.1
+Summary: Adaptive LLM switchboard: capability-aware routing with live failover
+Requires-Python: >=3.11
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
