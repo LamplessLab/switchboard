@@ -12,6 +12,8 @@ echo "== ruff format --check"
 "$PY" -m ruff format --check switchboard tests scripts
 echo "== mypy (strict)"
 "$PY" -m mypy
+echo "== perf gate (QUALITY.md budgets)"
+"$PY" -m pytest -q tests/perf_gate.py -o addopts=
 echo "== pytest"
 "$PY" -m pytest
 echo "== OK"
