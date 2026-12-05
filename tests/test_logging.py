@@ -1,0 +1,300 @@
+"""PLAN 6.1 — structured logging with request IDs.
+
+Table-driven server tests: every request gets a uuid4 request id that is
+returned in the ``X-Request-ID`` response header and echoed in the JSON log
+line. Log lines are JSON (one object per line) and never contain bearer
+tokens, api keys, or env var values — including for requests that fail auth.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+import switchboard.server as server_module
+from switchboard.logging import LoggingError, RequestLogger
+from switchboard.prices import Price
+from switchboard.providers import CAPABILITY_CLASSES, Model, Provider
+from switchboard.server import ProxyConfig, make_server
+
+TOKEN = "sk-secret-token-123"
+BRAVO_KEY = "sk-bravo-secret-key"
+ENV = {"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": BRAVO_KEY}
+
+SHEET = {
+    "cheap-model": Price(0.10, 0.40, "published", "https://example/pricing", "2026-12-04"),
+}
+
+PROVIDERS = [
+    Provider(
+        name="bravo",
+        kind="remote",
+        base_url="https://bravo.example/v1",
+        models=(Model("cheap-model", frozenset({"text", "fast"})),),
+        cost_tier="free",
+        key_env="BRAVO_KEY",
+    ),
+]
+
+RECORD_KEYS = {
+    "request_id",
+    "ts",
+    "klass",
+    "chosen_provider",
+    "chosen_model",
+    "latency_ms",
+    "outcome",
+    "spend_usd",
+}
+
+OK_RESPONSE = (
+    200,
+    {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "hi"},
+                "finish_reason": "stop",
+            }
+        ],
+    },
+)
+
+
+@dataclass
+class Call:
+    url: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+
+
+class FakeTransport:
+    def __init__(self, responses: list[tuple[int, dict[str, Any]]] | None = None) -> None:
+        self.responses = list(responses or [])
+        self.calls: list[Call] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        self.calls.append(Call(url=url, headers=dict(headers), body=dict(body)))
+        if not self.responses:
+            raise AssertionError("unexpected upstream call")
+        return self.responses.pop(0)
+
+
+def _install_logger(monkeypatch: pytest.MonkeyPatch, lines: list[str]) -> None:
+    logger = RequestLogger(sink=lines.append)
+    monkeypatch.setattr(server_module, "default_logger", lambda: logger)
+
+
+def _start_server(env: dict[str, str] | None, transport: FakeTransport):
+    config = ProxyConfig(
+        providers=PROVIDERS,
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        env=env if env is not None else ENV,
+        timeout_s=10.0,
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=transport)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    return server, f"http://{host}:{port}"
+
+
+def _request(
+    method: str,
+    url: str,
+    body: dict[str, Any] | None = None,
+    auth: str | None = None,
+) -> tuple[int, dict[str, str], dict[str, Any]]:
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    if auth is not None:
+        headers["Authorization"] = auth
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            return resp.status, dict(resp.headers.items()), json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers.items()), json.loads(e.read().decode())
+
+
+def _chat_body() -> dict[str, Any]:
+    return {"model": "cheap-model", "messages": [{"role": "user", "content": "hi"}]}
+
+
+def _parse_lines(lines: list[str]) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in lines]
+
+
+def test_request_id_unique_and_returned_in_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines: list[str] = []
+    _install_logger(monkeypatch, lines)
+    transport = FakeTransport([OK_RESPONSE, OK_RESPONSE])
+    server, base = _start_server(ENV, transport)
+    try:
+        ids: list[str] = []
+        for _ in range(2):
+            status, headers, _payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                _chat_body(),
+                auth="Bearer " + TOKEN,
+            )
+            assert status == 200
+            rid = headers.get("X-Request-ID")
+            assert rid, "response must carry X-Request-ID"
+            assert uuid.UUID(rid).version == 4
+            ids.append(rid)
+        assert ids[0] != ids[1], "request ids must be unique per request"
+        records = _parse_lines(lines)
+        assert len(records) == 2
+        for record, rid in zip(records, ids, strict=True):
+            assert record["request_id"] == rid
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_log_line_json_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines: list[str] = []
+    _install_logger(monkeypatch, lines)
+    transport = FakeTransport([OK_RESPONSE])
+    server, base = _start_server(ENV, transport)
+    try:
+        status, headers, _payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            _chat_body(),
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200
+        assert lines, "expected one log line for the request"
+        for line in lines:
+            # one JSON object per line, no newline inside
+            assert "\n" not in line
+            record = json.loads(line)
+            assert set(record) == RECORD_KEYS
+            assert isinstance(record["request_id"], str) and record["request_id"]
+            assert isinstance(record["ts"], (int, float))
+            assert record["klass"] in CAPABILITY_CLASSES
+            assert record["chosen_provider"] == "bravo"
+            assert record["chosen_model"] == "cheap-model"
+            assert isinstance(record["latency_ms"], (int, float)) and record["latency_ms"] >= 0
+            assert record["outcome"] in {"ok", "error", "denied"}
+            assert isinstance(record["spend_usd"], (int, float)) and record["spend_usd"] >= 0
+        record = _parse_lines(lines)[0]
+        assert record["outcome"] == "ok"
+        assert headers.get("X-Request-ID") == record["request_id"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_no_secrets_leak_into_log_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines: list[str] = []
+    _install_logger(monkeypatch, lines)
+    transport = FakeTransport([OK_RESPONSE])
+    server, base = _start_server(ENV, transport)
+    try:
+        # auth failure: no/invalid token
+        status, _headers, _payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            _chat_body(),
+            auth="Bearer sk-wrong",
+        )
+        assert status == 401
+        # successful request
+        status, _headers, _payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            _chat_body(),
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200
+        assert len(_parse_lines(lines)) == 2
+        for line in lines:
+            assert TOKEN not in line
+            assert BRAVO_KEY not in line
+            assert "Bearer " not in line
+            assert "sk-" not in line
+        assert transport.calls, "upstream must have been called for the authorized request"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_logger_works_regardless_of_auth_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines: list[str] = []
+    _install_logger(monkeypatch, lines)
+    transport = FakeTransport()
+    server, base = _start_server(ENV, transport)
+    try:
+        status, headers, _payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            _chat_body(),
+        )
+        assert status == 401
+        rid = headers.get("X-Request-ID")
+        assert rid, "the 401 response must also carry X-Request-ID"
+        records = _parse_lines(lines)
+        assert len(records) == 1, "an auth failure must still leave a log record"
+        record = records[0]
+        assert record["request_id"] == rid
+        assert record["outcome"] == "denied"
+        assert record["chosen_provider"] is None
+        assert record["chosen_model"] is None
+        assert record["spend_usd"] == 0.0
+        assert transport.calls == [], "no upstream call without auth"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_begin_request_mints_uuid4_and_latency() -> None:
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append, clock=lambda: 1234.5)
+    rid = logger.begin_request()
+    assert uuid.UUID(rid).version == 4
+    logger.emit(rid, klass="text", outcome="ok")
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["request_id"] == rid
+    assert record["ts"] == 1234.5
+    assert record["outcome"] == "ok"
+    assert record["latency_ms"] >= 0
+    assert set(record) == RECORD_KEYS
+
+
+def test_emit_rejects_bad_vocabulary() -> None:
+    logger = RequestLogger()
+    with pytest.raises(LoggingError):
+        logger.emit("rid", klass="bogus", outcome="ok")
+    with pytest.raises(LoggingError):
+        logger.emit("rid", klass="text", outcome="nope")
+    with pytest.raises(LoggingError):
+        logger.emit("", klass="text", outcome="ok")
+    with pytest.raises(LoggingError):
+        logger.emit("rid", klass="text", outcome="ok", chosen_model="Bearer sk-x")
+
+
+def test_emit_rejects_credential_shaped_request_id() -> None:
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append)
+    with pytest.raises(LoggingError):
+        logger.emit("Bearer sk-secret", klass="text", outcome="ok")
+    assert lines == []

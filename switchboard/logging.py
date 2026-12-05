@@ -1,0 +1,225 @@
+"""PLAN 6.1 — structured JSON-lines request logging.
+
+One JSON object per line, written to the sink (stderr by default). Every record
+carries ``request_id``, ``ts``, ``klass``, ``chosen_provider``,
+``chosen_model``, ``latency_ms``, ``outcome`` and ``spend_usd``. The logger
+fails closed on credential material: a field name that looks like auth (``token``,
+``api_key``, ``authorization``, ...), or a value shaped like an auth header
+(``Bearer ...``), is rejected before the line is written.
+
+Design rules this module enforces:
+
+* **Stdlib only.** ``json``, ``re``, ``sys``, ``time``, ``uuid`` and nothing else.
+* **One record per request id.** ``begin_request`` mints a uuid4 request id and
+  records the monotonic start for ``latency_ms``; ``emit`` pops that start, so
+  the id is used at most once.
+* **Fail closed on vocabulary.** ``klass`` must be a capability class from
+  :data:`switchboard.providers.CAPABILITY_CLASSES` and ``outcome`` one of
+  :data:`OUTCOMES`; anything else raises :class:`LoggingError` and nothing is
+  written.
+* **No credentials, ever.** The record is built from routing facts only; a
+  credential-looking field name or value is rejected before serialization.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sys
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from switchboard.providers import CAPABILITY_CLASSES
+
+# A clock is any callable returning epoch seconds.
+Clock = Callable[[], float]
+
+# The only outcomes a record may carry.
+OUTCOMES = frozenset({"ok", "error", "denied"})
+
+# Field names that look like auth material. Compared case- and separator-blind.
+_CREDENTIAL_TOKENS = frozenset(
+    {"token", "api_key", "apikey", "authorization", "auth", "secret", "password", "credential"}
+)
+
+# A value shaped like an HTTP auth header.
+_BEARER = re.compile(r"^(bearer|basic|token)\s+\S+", re.IGNORECASE)
+
+
+class LoggingError(ValueError):
+    """A record is malformed, out of vocabulary, or carries credential material."""
+
+
+def new_request_id() -> str:
+    """Mint a fresh uuid4 request id."""
+    return str(uuid.uuid4())
+
+
+def _name_tokens(name: object) -> frozenset[str]:
+    """Split a field name into lowercase word tokens."""
+    if not isinstance(name, str):
+        return frozenset()
+    return frozenset(part for part in re.split(r"[^a-z0-9]+", name.lower()) if part)
+
+
+def _credential_field(name: object, value: object, depth: int = 0) -> str | None:
+    """Return a label for the first credential-looking field, or None.
+
+    A field is rejected when its name carries a token from
+    :data:`_CREDENTIAL_TOKENS`, or when its value is shaped like an auth
+    header. Mappings and sequences are walked recursively.
+    """
+    if depth > 6:
+        return None
+    if isinstance(name, str) and _name_tokens(name) & _CREDENTIAL_TOKENS:
+        return name
+    if isinstance(value, str) and _BEARER.match(value.strip()):
+        return name if isinstance(name, str) else "<value>"
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            found = _credential_field(key, item, depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found = _credential_field(None, item, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _require_text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise LoggingError(f"{label} must be a non-empty string, got {value!r}")
+    return value
+
+
+def _require_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise LoggingError(f"{label} must be a number, got {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise LoggingError(f"{label} must be finite, got {value!r}")
+    return number
+
+
+def _require_nonneg_number(value: object, label: str) -> float:
+    number = _require_number(value, label)
+    if number < 0:
+        raise LoggingError(f"{label} must be >= 0, got {value!r}")
+    return number
+
+
+def _default_sink(line: str) -> None:
+    sys.stderr.write(line + "\n")
+
+
+class RequestLogger:
+    """JSON-lines logger: one JSON object per emitted request id.
+
+    ``begin_request`` mints a request id and records the monotonic start for
+    ``latency_ms``; ``emit`` pops that start, so each request id is used at
+    most once. When ``latency_ms`` is not passed, it is derived from the
+    start recorded by ``begin_request`` for that request id.
+    """
+
+    def __init__(
+        self, *, clock: Clock | None = None, sink: Callable[[str], None] | None = None
+    ) -> None:
+        self._clock: Clock = clock if clock is not None else (lambda: time.time())
+        if sink is None:
+            sink = _default_sink
+        self._sink = sink
+        self._starts: dict[str, float] = {}
+
+    def new_request_id(self) -> str:
+        """Mint a request id without starting a timing window."""
+        return new_request_id()
+
+    def begin_request(self) -> str:
+        """Mint a request id and start its latency window."""
+        request_id = new_request_id()
+        self._starts[request_id] = time.monotonic()
+        return request_id
+
+    def emit(
+        self,
+        request_id: str,
+        *,
+        klass: str,
+        outcome: str,
+        chosen_provider: str | None = None,
+        chosen_model: str | None = None,
+        spend_usd: float = 0.0,
+        latency_ms: float | None = None,
+        ts: float | None = None,
+    ) -> None:
+        """Write one record for ``request_id``.
+
+        The record carries ``request_id``, ``ts``, ``klass``,
+        ``chosen_provider``, ``chosen_model``, ``latency_ms``, ``outcome``
+        and ``spend_usd``. Credential-looking names or values raise
+        :class:`LoggingError` and nothing is written.
+        """
+        request_id = _require_text(request_id, "request_id")
+        if not isinstance(klass, str) or klass not in CAPABILITY_CLASSES:
+            raise LoggingError(
+                f"klass: unknown capability class {klass!r}; allowed: {sorted(CAPABILITY_CLASSES)}"
+            )
+        if outcome not in OUTCOMES:
+            raise LoggingError(f"outcome: unknown outcome {outcome!r}; allowed: {sorted(OUTCOMES)}")
+        if chosen_provider is not None:
+            chosen_provider = _require_text(chosen_provider, "chosen_provider")
+        if chosen_model is not None:
+            chosen_model = _require_text(chosen_model, "chosen_model")
+        spend_usd = _require_nonneg_number(spend_usd, "spend_usd")
+        # pop the latency window for this request id whether or not latency was passed
+        start = self._starts.pop(request_id, None)
+        if latency_ms is None:
+            latency_ms = 0.0 if start is None else (time.monotonic() - start) * 1000.0
+        else:
+            latency_ms = _require_nonneg_number(latency_ms, "latency_ms")
+        ts_value = _require_number(self._clock(), "ts") if ts is None else _require_number(ts, "ts")
+
+        record: dict[str, Any] = {
+            "request_id": request_id,
+            "ts": ts_value,
+            "klass": klass,
+            "chosen_provider": chosen_provider,
+            "chosen_model": chosen_model,
+            "latency_ms": latency_ms,
+            "outcome": outcome,
+            "spend_usd": spend_usd,
+        }
+        for key, value in record.items():
+            found = _credential_field(key, value)
+            if found is not None:
+                raise LoggingError(
+                    f"record field {found!r} looks like auth material; "
+                    "the log stores routing facts, never credentials"
+                )
+        self._sink(json.dumps(record))
+
+
+_default_logger: RequestLogger | None = None
+
+
+def default_logger() -> RequestLogger:
+    """The process-wide default logger (stderr sink)."""
+    global _default_logger
+    if _default_logger is None:
+        _default_logger = RequestLogger()
+    return _default_logger
+
+
+__all__ = [
+    "OUTCOMES",
+    "Clock",
+    "LoggingError",
+    "RequestLogger",
+    "default_logger",
+    "new_request_id",
+]

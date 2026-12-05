@@ -40,6 +40,7 @@ from switchboard.cost import (
     gate,
     user_gate,
 )
+from switchboard.logging import default_logger
 from switchboard.prices import Price
 from switchboard.providers import Provider
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
@@ -406,6 +407,9 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "switchboard/0.1"
     sys_version = ""
 
+    # per-request logging state; set in _begin_request at the top of do_GET/do_POST
+    _request_id: str | None = None
+
     @property
     def config(self) -> ProxyConfig:
         server = self.server
@@ -422,11 +426,38 @@ class _Handler(BaseHTTPRequestHandler):
         # keep tests quiet; no secrets
         return
 
+    def _begin_request(self) -> str:
+        request_id = default_logger().begin_request()
+        self._request_id = request_id
+        return request_id
+
+    def _log_request(
+        self,
+        *,
+        klass: str,
+        outcome: str,
+        chosen_provider: str | None = None,
+        chosen_model: str | None = None,
+        spend_usd: float = 0.0,
+    ) -> None:
+        if self._request_id is None:
+            return
+        default_logger().emit(
+            self._request_id,
+            klass=klass,
+            outcome=outcome,
+            chosen_provider=chosen_provider,
+            chosen_model=chosen_model,
+            spend_usd=spend_usd,
+        )
+
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        if self._request_id is not None:
+            self.send_header("X-Request-ID", self._request_id)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -444,6 +475,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Retry-After", str(retry))
+        if self._request_id is not None:
+            self.send_header("X-Request-ID", self._request_id)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -506,6 +539,7 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        self._begin_request()
         if self.path.split("?", 1)[0].rstrip("/") == "/health":
             upstreams = []
             for provider in self.config.providers:
@@ -538,8 +572,10 @@ class _Handler(BaseHTTPRequestHandler):
                     },
                 },
             )
+            self._log_request(klass="text", outcome="ok")
             return
         if not self._authorized():
+            self._log_request(klass="text", outcome="denied")
             return
         if self.path.rstrip("/") == "/v1/models":
             data = []
@@ -553,36 +589,52 @@ class _Handler(BaseHTTPRequestHandler):
                         }
                     )
             self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
+            self._log_request(klass="text", outcome="ok")
             return
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+        self._log_request(klass="text", outcome="error")
 
     def do_POST(self) -> None:
+        self._begin_request()
         if not self._authorized():
+            self._log_request(klass="text", outcome="denied")
             return
         if self.path.rstrip("/") != "/v1/chat/completions":
             self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+            self._log_request(klass="text", outcome="error")
             return
         try:
             payload = _read_json_body(self)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(klass="text", outcome="error")
             return
+
+        try:
+            klass = _infer_class(payload)
+        except Exception:
+            klass = "text"
 
         try:
             candidate = _select_candidate(self.config, payload)
         except RoutingError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "routing_error"))
+            self._log_request(klass=klass, outcome="error")
             return
         except LookupError as exc:
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, _json_error(str(exc), "routing_error"))
+            self._log_request(klass=klass, outcome="error")
             return
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(klass=klass, outcome="error")
             return
 
         model_name = candidate.model.name
+        chosen_provider = candidate.provider
+        chosen_model = model_name
         try:
-            tokens_in, tokens_out, _projected, _total = _check_cost_gate(
+            tokens_in, tokens_out, projected, _total = _check_cost_gate(
                 self.config, payload, model_name
             )
         except PermissionError as exc:
@@ -590,9 +642,21 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.TOO_MANY_REQUESTS,
                 _json_error(str(exc), "cost_limit", code="spend_ceiling_exceeded"),
             )
+            self._log_request(
+                klass=klass,
+                outcome="error",
+                chosen_provider=chosen_provider,
+                chosen_model=chosen_model,
+            )
             return
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(
+                klass=klass,
+                outcome="error",
+                chosen_provider=chosen_provider,
+                chosen_model=chosen_model,
+            )
             return
 
         # PLAN 5.2: per-user ceiling, before any upstream call.
@@ -600,9 +664,15 @@ class _Handler(BaseHTTPRequestHandler):
             _check_user_spend_gate(self.config, payload, model_name, tokens_in, tokens_out)
         except UserSpendError as exc:
             self._send_rate_limit(exc)
+            self._log_request(
+                klass=klass,
+                outcome="error",
+                chosen_provider=chosen_provider,
+                chosen_model=chosen_model,
+            )
             return
 
-        provider = _provider_by_name(self.config.providers, candidate.provider)
+        provider = _provider_by_name(self.config.providers, chosen_provider)
         key = provider.resolve_key(dict(self.config.env))
         url = provider.base_url.rstrip("/") + "/chat/completions"
         headers = {"Content-Type": "application/json"}
@@ -621,12 +691,26 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_GATEWAY,
                 _json_error(f"upstream request failed: {type(exc).__name__}", "upstream_error"),
             )
+            self._log_request(
+                klass=klass,
+                outcome="error",
+                chosen_provider=chosen_provider,
+                chosen_model=chosen_model,
+                spend_usd=projected,
+            )
             return
 
         if not isinstance(upstream, dict):
             self._send_json(
                 HTTPStatus.BAD_GATEWAY,
                 _json_error("upstream returned non-object JSON", "upstream_error"),
+            )
+            self._log_request(
+                klass=klass,
+                outcome="error",
+                chosen_provider=chosen_provider,
+                chosen_model=chosen_model,
+                spend_usd=projected,
             )
             return
 
@@ -647,9 +731,23 @@ class _Handler(BaseHTTPRequestHandler):
             if "error" not in upstream:
                 upstream = _json_error(str(upstream), "upstream_error", code=str(status))
             self._send_json(status, upstream)
+            self._log_request(
+                klass=klass,
+                outcome="error",
+                chosen_provider=chosen_provider,
+                chosen_model=chosen_model,
+                spend_usd=projected,
+            )
             return
 
         self._send_json(status, _normalize_upstream_response(upstream, model_name))
+        self._log_request(
+            klass=klass,
+            outcome="ok",
+            chosen_provider=chosen_provider,
+            chosen_model=chosen_model,
+            spend_usd=projected,
+        )
 
 
 class ProxyServer(ThreadingHTTPServer):
