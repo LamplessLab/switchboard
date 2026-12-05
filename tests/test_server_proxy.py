@@ -324,6 +324,47 @@ def test_failover_on_429_then_success() -> None:
         server.server_close()
 
 
+def test_failover_on_402_billing_exhausted() -> None:
+    # An upstream billing failure (402, e.g. prepaid balance exhausted) is
+    # chronic upstream-side breakage: the hub retries the next candidate
+    # and opens the breaker instead of bouncing every request.
+    transport = FakeTransport(
+        [
+            (
+                402,
+                {
+                    "error": {
+                        "code": "prepaid_balance_exhausted",
+                        "message": "This organization has no prepaid balance.",
+                    }
+                },
+            ),
+            (
+                200,
+                {
+                    "id": "chatcmpl-3",
+                    "object": "chat.completion",
+                    "model": "pricey-model",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+                },
+            ),
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 200
+        assert payload["model"] in {"cheap-model", "pricey-model"}
+        assert len(transport.calls) >= 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_malformed_json_fails_closed() -> None:
     transport = FakeTransport()
     server, base = _start_server(transport=transport)

@@ -837,10 +837,11 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
 
-        # Intra-request failover: a rate-limited free tier (429) or a 5xx
-        # must not bounce the client — retry the next ranked candidate.
-        # 4xx client errors pass through untouched (retrying a bad request
-        # elsewhere is futile).
+        # Intra-request failover: a rate-limited free tier (429), an
+        # upstream billing failure (402), or a 5xx must not bounce the
+        # client — retry the next ranked candidate. Other 4xx client
+        # errors pass through untouched (retrying a bad request elsewhere
+        # is futile).
         retry_candidates: list[Candidate] = []
         for candidate in _candidates_for_class(self.config.providers, klass):
             state = breaker_transition(
@@ -897,9 +898,9 @@ class _Handler(BaseHTTPRequestHandler):
                 )
                 continue
 
-            # 429 rate limits and 5xx open the breaker; 4xx client errors
-            # pass through untouched.
-            failover_worthy = status == 429 or status >= 500
+            # 429 rate limits, 402 billing exhaustion and 5xx open the
+            # breaker; other 4xx client errors pass through untouched.
+            failover_worthy = status == 429 or status == 402 or status >= 500
             self.config.breaker_states[chosen_provider] = breaker_transition(
                 self.config.breaker_states.get(chosen_provider, BreakerState()),
                 now=self.config.now(),
