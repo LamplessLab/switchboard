@@ -18,8 +18,10 @@ import yaml
 from switchboard.config import load_config
 from switchboard.decider import (
     API_KEY_ENV,
+    DECISION_QUESTIONS,
+    DECISIONS_URL,
+    DEFAULT_MODEL,
     MAX_TIMEOUT_S,
-    OPENROUTER_URL,
     FallbackPolicy,
     OpenRouterDecider,
     RulesPolicy,
@@ -29,6 +31,10 @@ from switchboard.policy import DecisionModelPolicy
 from switchboard.providers import ValidationError
 
 AUTH_ENV = {"SWITCHBOARD_AUTH_TOKEN": "test-token"}
+
+# The pinned decision model: the non-free perplexity/pplx-decider-v1.3
+# 404s on the Decisions API; this one is the working ID.
+DECISION_MODEL = "perplexity/pplx-decider-v1.3:free"
 
 VALID = {
     "providers": [
@@ -72,72 +78,107 @@ def _fake_post(payload: object) -> tuple[Any, dict[str, Any]]:
     return post, captured
 
 
+def _decision_payload(choice: str) -> dict[str, Any]:
+    """A stubbed Decisions API response with one ``choice`` answer."""
+    return {
+        "model": DECISION_MODEL,
+        "answers": {
+            "klass": {
+                "type": "choice",
+                "choice": choice,
+                "probabilities": dict.fromkeys(("text", "long", "vision", "fast", "default"), 0.2),
+                "confidence": 0.9,
+            }
+        },
+        "usage": {"input_tokens": 10, "output_tokens": 5, "cost": 0.0},
+    }
+
+
 def test_decider_returns_class_from_stubbed_http_layer() -> None:
-    post, captured = _fake_post({"choices": [{"message": {"content": '{"class":"fast"}'}}]})
-    decider = OpenRouterDecider("openai/gpt-4o-mini", api_key="secret", post=post)
+    post, captured = _fake_post(_decision_payload("fast"))
+    decider = OpenRouterDecider(DECISION_MODEL, api_key="secret", post=post)
     assert decider.decide("text", 12, ["text", "vision"]) == "fast"
-    assert captured["url"] == OPENROUTER_URL
+    assert captured["url"] == DECISIONS_URL
     assert captured["timeout"] == MAX_TIMEOUT_S
     assert captured["headers"]["Authorization"] == "Bearer secret"
     body = captured["body"]
-    assert body["model"] == "openai/gpt-4o-mini"
-    prompt = body["messages"][0]["content"]
-    assert " " not in prompt  # compact separators
-    assert json.loads(prompt) == {
-        "request_class": "text",
-        "message_length": 12,
-        "capabilities": ["text", "vision"],
-    }
+    assert body["model"] == DECISION_MODEL
+    assert "messages" not in body  # the Decisions API takes no chat messages
+    assert body["questions"] == DECISION_QUESTIONS
+    assert isinstance(body["state"], str)
+    state = json.loads(body["state"])
+    assert set(state) == {"message_length", "preview"}
+    assert state["message_length"] == 12
+    assert "text" in state["preview"]
+
+
+def test_decider_defaults_to_pinned_model() -> None:
+    post, captured = _fake_post(_decision_payload("text"))
+    decider = OpenRouterDecider(api_key="k", post=post)
+    assert decider.decide("text", 0, []) == "text"
+    assert captured["body"]["model"] == DEFAULT_MODEL
 
 
 def test_decider_reads_api_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(API_KEY_ENV, "env-secret")
-    post, captured = _fake_post({"choices": [{"message": {"content": '{"class":"text"}'}}]})
-    decider = OpenRouterDecider("openai/gpt-4o-mini", post=post)
+    post, captured = _fake_post(_decision_payload("text"))
+    decider = OpenRouterDecider(DECISION_MODEL, post=post)
     assert decider.decide("text", 1, []) == "text"
     assert captured["headers"]["Authorization"] == "Bearer env-secret"
 
 
 def test_decider_timeout_is_capped_at_three_seconds() -> None:
-    post, captured = _fake_post({"choices": [{"message": {"content": '{"class":"text"}'}}]})
-    decider = OpenRouterDecider("openai/gpt-4o-mini", api_key="k", timeout=99.0, post=post)
+    post, captured = _fake_post(_decision_payload("text"))
+    decider = OpenRouterDecider(DECISION_MODEL, api_key="k", timeout=99.0, post=post)
     assert decider.decide("text", 0, []) == "text"
     assert captured["timeout"] == MAX_TIMEOUT_S
 
 
 def test_decider_without_api_key_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(API_KEY_ENV, raising=False)
-    decider = OpenRouterDecider("openai/gpt-4o-mini")
+    decider = OpenRouterDecider(DECISION_MODEL)
     assert decider.decide("text", 0, []) is None
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"choices": []},
-        {"choices": [{"message": {"content": "not json"}}]},
-        {"choices": [{"message": {"content": '{"class":"nope"}'}}]},
-        {"error": {"message": "boom"}},
+        {},
+        {"answers": None},
+        {"answers": {}},
+        {"answers": {"klass": None}},
+        {"answers": {"klass": "fast"}},
+        {"answers": {"klass": {"type": "noul"}}},
+        {"answers": {"klass": {"type": "choice", "choice": "nope"}}},
+        {"answers": {"klass": {"type": "choice"}}},
+        {"answers": {"klass": {"type": "refusal"}}},
         "not-a-dict",
     ],
 )
 def test_decider_rejects_bad_payloads(payload: object) -> None:
     post, _ = _fake_post(payload)
-    decider = OpenRouterDecider("openai/gpt-4o-mini", api_key="k", post=post)
+    decider = OpenRouterDecider(DECISION_MODEL, api_key="k", post=post)
     assert decider.decide("text", 0, []) is None
+
+
+@pytest.mark.parametrize("klass", ["text", "long", "vision", "fast", "default"])
+def test_decider_accepts_known_classes(klass: str) -> None:
+    post, _ = _fake_post(_decision_payload(klass))
+    decider = OpenRouterDecider(DECISION_MODEL, api_key="k", post=post)
+    assert decider.decide("text", 0, []) == klass
 
 
 def test_decider_never_raises_on_transport_failure() -> None:
     def boom(*args: object, **kwargs: object) -> dict[str, object]:
         raise TimeoutError("dead")
 
-    decider = OpenRouterDecider("openai/gpt-4o-mini", api_key="k", post=boom)
+    decider = OpenRouterDecider(DECISION_MODEL, api_key="k", post=boom)
     assert decider.decide("text", 0, []) is None
 
 
 def test_fallback_policy_uses_decider_answer() -> None:
-    post, _ = _fake_post({"choices": [{"message": {"content": '{"class":"fast"}'}}]})
-    policy = FallbackPolicy(OpenRouterDecider("openai/gpt-4o-mini", api_key="k", post=post))
+    post, _ = _fake_post(_decision_payload("fast"))
+    policy = FallbackPolicy(OpenRouterDecider(DECISION_MODEL, api_key="k", post=post))
     assert policy.decide("text", 5, []) == "fast"
 
 
@@ -145,18 +186,18 @@ def test_fallback_policy_falls_back_to_rules_when_decider_fails() -> None:
     def boom(*args: object, **kwargs: object) -> dict[str, object]:
         raise TimeoutError("dead")
 
-    policy = FallbackPolicy(OpenRouterDecider("openai/gpt-4o-mini", api_key="k", post=boom))
+    policy = FallbackPolicy(OpenRouterDecider(DECISION_MODEL, api_key="k", post=boom))
     assert policy.decide("vision", 4, ["image"]) == "vision"
 
 
 def test_fallback_policy_falls_back_when_decider_abstains() -> None:
-    policy = FallbackPolicy(OpenRouterDecider("openai/gpt-4o-mini"))
+    policy = FallbackPolicy(OpenRouterDecider(DECISION_MODEL))
     assert policy.decide("text", 1, []) == "text"
 
 
 def test_fallback_policy_falls_back_on_unknown_decider_class() -> None:
-    post, _ = _fake_post({"choices": [{"message": {"content": '{"class":"nope"}'}}]})
-    policy = FallbackPolicy(OpenRouterDecider("openai/gpt-4o-mini", api_key="k", post=post))
+    post, _ = _fake_post(_decision_payload("nope"))
+    policy = FallbackPolicy(OpenRouterDecider(DECISION_MODEL, api_key="k", post=post))
     assert policy.decide("nonsense", 0, []) == "text"
 
 
@@ -170,16 +211,12 @@ def test_fallback_policy_falls_back_when_decider_raises() -> None:
 
 
 def test_create_policy_enabled_builds_fallback_policy() -> None:
-    policy = create_policy(
-        {"enabled": True, "model": "openai/gpt-4o-mini", "provider": "openrouter"}
-    )
+    policy = create_policy({"enabled": True, "model": DECISION_MODEL, "provider": "openrouter"})
     assert isinstance(policy, FallbackPolicy)
 
 
 def test_create_policy_disabled_keeps_pure_rules() -> None:
-    policy = create_policy(
-        {"enabled": False, "model": "openai/gpt-4o-mini", "provider": "openrouter"}
-    )
+    policy = create_policy({"enabled": False, "model": DECISION_MODEL, "provider": "openrouter"})
     assert isinstance(policy, RulesPolicy)
     assert policy.decide("vision", 3, []) == "vision"
 
@@ -193,7 +230,7 @@ def test_create_policy_accepts_full_config_mapping() -> None:
         {
             "decision_model": {
                 "enabled": True,
-                "model": "openai/gpt-4o-mini",
+                "model": DECISION_MODEL,
                 "provider": "openrouter",
             }
         }
@@ -212,14 +249,14 @@ def test_decision_model_config_loads(tmp_path: Path) -> None:
     config = {
         **VALID,
         "decision_model": {
-            "model": "openai/gpt-4o-mini",
+            "model": DECISION_MODEL,
             "provider": "openrouter",
             "enabled": True,
         },
     }
     loaded = _load(tmp_path, config)
     assert loaded.decision_model == {
-        "model": "openai/gpt-4o-mini",
+        "model": DECISION_MODEL,
         "provider": "openrouter",
         "enabled": True,
     }
@@ -229,7 +266,7 @@ def test_enabled_false_config_loads_and_keeps_rules(tmp_path: Path) -> None:
     config = {
         **VALID,
         "decision_model": {
-            "model": "openai/gpt-4o-mini",
+            "model": DECISION_MODEL,
             "provider": "openrouter",
             "enabled": False,
         },
@@ -253,10 +290,10 @@ def test_decision_model_must_be_a_mapping(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "decision_model",
     [
-        {"model": "openai/gpt-4o-mini"},
-        {"model": "openai/gpt-4o-mini", "enabled": True},
+        {"model": DECISION_MODEL},
+        {"model": DECISION_MODEL, "enabled": True},
         {"provider": "openrouter", "enabled": True},
-        {"model": "openai/gpt-4o-mini", "provider": "openrouter"},
+        {"model": DECISION_MODEL, "provider": "openrouter"},
     ],
 )
 def test_decision_model_requires_all_fields(
