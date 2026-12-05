@@ -296,8 +296,8 @@ def test_render_dashboard_html_contract() -> None:
     assert 'id="req-24h">2<' in html
     assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html
     assert "<td>m2</td><td>2</td><td>3.0</td><td>100%</td>" in html
-    assert "<td>text</td><td>3</td>" in html
-    assert "<td>vision</td><td>1</td>" in html
+    assert '<span class="k">text</span><span class="v">3</span>' in html
+    assert '<span class="k">vision</span><span class="v">1</span>' in html
     assert 'id="spend-today">0.0300 USD<' in html
     assert 'id="auth-mode">bearer<' in html
     assert "<link" not in html

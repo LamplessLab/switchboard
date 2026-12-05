@@ -273,17 +273,17 @@ td.share { width: 24%; }
 .pill.ok { color: var(--lime); border-color: var(--lime); }
 .pill.bad { color: var(--coral); border-color: var(--coral); }
 .pill.warn { color: var(--amber); border-color: var(--amber); }
-.chips { font-family: ui-monospace, monospace; font-size: 0.8rem; }
-.chips tr {
-  display: inline-block;
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chip {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
   border: 1px solid var(--line);
   border-radius: 3px;
   padding: 0.35rem 0.75rem;
-  margin: 0 0.5rem 0.5rem 0;
   background: #1b232e;
 }
-.chips td:first-child { color: var(--text); }
-.chips td:last-child { color: var(--dim); text-align: right; }
+.chip .k { color: var(--text); }
+.chip .v { color: var(--dim); margin-left: 0.6em; }
 .foot {
   border-top: 1px solid var(--line);
   font-family: ui-monospace, monospace;
@@ -551,7 +551,8 @@ def _class_rows(classes: Sequence[Mapping[str, Any]]) -> list[str]:
     rows: list[str] = []
     for entry in classes:
         rows.append(
-            f"<tr><td>{escape(str(entry['class']))}</td><td>{int(entry['requests'])}</td></tr>"
+            f'<span class="chip"><span class="k">{escape(str(entry["class"]))}</span>'
+            f'<span class="v">{int(entry["requests"])}</span></span>'
         )
     return rows
 
