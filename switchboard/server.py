@@ -106,6 +106,9 @@ class ProxyConfig:
     current_user: str | None = field(default=None, repr=False, compare=False)
     canary: Mapping[str, Any] = field(default_factory=dict)
     canary_monitor: CanaryMonitor | None = field(default=None, repr=False, compare=False)
+    # PLAN 8.2: optional decision model config {model, provider, enabled};
+    # ``None`` disables the decision model plug-in.
+    decision_model: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if self.rng is None:

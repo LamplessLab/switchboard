@@ -15,8 +15,16 @@ from switchboard.prices import DEFAULT_SHEET, load_sheet
 from switchboard.providers import ValidationError, parse_providers, substitute_env
 from switchboard.server import ProxyConfig
 
-_TOP_LEVEL_FIELDS = {"providers", "auth", "spend_caps", "timeouts", "circuit_breaker"}
+_TOP_LEVEL_FIELDS = {
+    "providers",
+    "auth",
+    "spend_caps",
+    "timeouts",
+    "circuit_breaker",
+    "decision_model",
+}
 _AUTH_FIELDS = {"mode", "keys_file"}
+_DECISION_MODEL_FIELDS = {"model", "provider", "enabled"}
 _CLASSES = {"text", "vision", "long", "fast", "default"}
 
 
@@ -36,6 +44,33 @@ def _load_yaml(path: Path) -> object:
         raise ValidationError(f"cannot read config {path}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise ValidationError(f"{path}: invalid YAML: {exc}") from exc
+
+
+def _load_decision_model(raw: dict[str, object]) -> dict[str, object] | None:
+    """Validate the optional ``decision_model`` config, or return ``None``.
+
+    The mapping, when present, must define exactly ``model``, ``provider``,
+    and ``enabled``. ``enabled`` must be a boolean; ``model`` and
+    ``provider`` must be non-empty strings.
+    """
+    decision_model = raw.get("decision_model")
+    if decision_model is None:
+        return None
+    if not isinstance(decision_model, dict):
+        raise ValidationError("decision_model must be a mapping")
+    unknown = sorted(set(decision_model) - _DECISION_MODEL_FIELDS)
+    if unknown:
+        raise ValidationError(f"decision_model: unknown field(s) {unknown}")
+    missing = sorted(_DECISION_MODEL_FIELDS - set(decision_model))
+    if missing:
+        raise ValidationError(f"decision_model must define {missing}")
+    if not isinstance(decision_model["enabled"], bool):
+        raise ValidationError("decision_model.enabled must be a boolean")
+    if not isinstance(decision_model["model"], str) or not decision_model["model"].strip():
+        raise ValidationError("decision_model.model must be a non-empty string")
+    if not isinstance(decision_model["provider"], str) or not decision_model["provider"].strip():
+        raise ValidationError("decision_model.provider must be a non-empty string")
+    return decision_model
 
 
 def load_config(
@@ -99,6 +134,7 @@ def load_config(
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
         raise ValidationError("circuit_breaker.failure_threshold must be a positive integer")
     cooldown = _positive_number(breaker["cooldown_s"], "circuit_breaker.cooldown_s")
+    decision_model = _load_decision_model(raw)
     try:
         sheet = load_sheet(Path(sheet_path))
     except (OSError, CostError, ValueError) as exc:
@@ -116,4 +152,5 @@ def load_config(
         timeout_budgets=timeout_budgets,
         breaker_failure_threshold=threshold,
         breaker_cooldown_s=cooldown,
+        decision_model=decision_model,
     )

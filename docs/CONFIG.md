@@ -276,6 +276,7 @@ spend_caps.ceiling_usd
 spend_caps.window_s
 timeouts
 circuit_breaker
+decision_model
 ```
 
 ```config-values

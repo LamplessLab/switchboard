@@ -16,6 +16,11 @@ or a return value that is not a candidate from the set it was offered falls back
 to the deterministic standard policy. It can never crash the request path, and it
 can never make the choice random — the fallback is the same pure function the
 caller would have run without a model.
+
+PLAN 8.2 also declares :class:`DecisionModelPolicy`, the advisory policy
+interface for the request class decision: a policy of that shape is consulted
+before the rules policy, and its answer is used only if it names a capability
+class. The rules and Thompson policies are unchanged.
 """
 
 from __future__ import annotations
@@ -60,6 +65,24 @@ class DecisionModel(Protocol):
         counts: Mapping[tuple[str, str], Counts],
         rejected_rows: int,
     ) -> Candidate | None: ...
+
+
+class DecisionModelPolicy(Protocol):
+    """Advisory policy for the request class decision (PLAN 8.2).
+
+    A policy of this shape is consulted before the rules policy: it
+    receives the request's declared capability class, the message
+    length, and the capability names offered to the router. It returns
+    a capability class, or ``None`` to abstain (which falls back to
+    the rules policy).
+    """
+
+    def decide(
+        self,
+        request_class: str,
+        message_length: int,
+        capabilities: Sequence[str],
+    ) -> str | None: ...
 
 
 RowLoader = Callable[[], Iterable[object]]
@@ -224,6 +247,7 @@ __all__ = [
     "Counts",
     "Decision",
     "DecisionModel",
+    "DecisionModelPolicy",
     "Rng",
     "RowLoader",
     "choose",
