@@ -282,11 +282,59 @@ def _model_breaker_key(candidate: Candidate) -> str:
     return f"{candidate.provider}/{candidate.model.name}"
 
 
+def _estimate_tokens(payload: Mapping[str, Any]) -> int:
+    """Rough input-token estimate for pre-flight context sizing.
+
+    Chat messages dominate the payload; sum message text at ~4 chars/token
+    (CJK-heavy text under-counts, which is safe: it biases toward
+    smaller models being filtered out only when clearly too small).
+    """
+    total = 0
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                total += len(msg["content"])
+            elif isinstance(msg, str):
+                total += len(msg)
+    estimate = max(1, total // 4 + 8)
+    # Tool/function schemas live outside messages and can be large.
+    tools = payload.get("tools") or payload.get("functions")
+    if isinstance(tools, list):
+        estimate += len(json.dumps(tools, default=str)) // 8
+    return estimate
+
+
+def _context_fits(candidate: Candidate, est_tokens: int) -> bool:
+    """True when the candidate's declared context window can hold the request.
+
+    Unknown windows always fit (never exclude on missing data); a declared
+    window that is too small fails, but only as a preference — see
+    ``_filter_by_context``.
+    """
+    window = candidate.model.context_window
+    if window is None:
+        return True
+    return est_tokens <= window
+
+
+def _filter_by_context(candidates: list[Candidate], est_tokens: int) -> list[Candidate]:
+    """Drop too-small models only when a fitting alternative exists.
+
+    Routing must not dead-end: if every capable model is too small, keep
+    them all and let the upstream return its honest error.
+    """
+    fitting = [c for c in candidates if _context_fits(c, est_tokens)]
+    return fitting or candidates
+
+
 def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candidate:
     class_name = _infer_class(payload)
     requested = _resolve_model_name(payload)
     now = config.now()
-    ranked = _candidates_for_class(config.providers, class_name)
+    ranked = _filter_by_context(
+        _candidates_for_class(config.providers, class_name), _estimate_tokens(payload)
+    )
     available: list[Candidate] = []
     for candidate in ranked:
         provider_state = breaker_transition(
@@ -1015,6 +1063,10 @@ class _Handler(BaseHTTPRequestHandler):
                 and not model_state.probe_in_flight
             ):
                 retry_candidates.append(candidate)
+        # Context-window fit: don't send a 60k-token payload to a model
+        # with a 16k window when a bigger-context sibling is available.
+        est_tokens = _estimate_tokens(payload)
+        retry_candidates = _filter_by_context(retry_candidates, est_tokens)
         retry_candidates.sort(key=lambda c: 0 if c.provider == chosen_provider else 1)
         last_status: int = HTTPStatus.BAD_GATEWAY
         last_upstream: dict[str, Any] = {

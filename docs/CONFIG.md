@@ -133,6 +133,7 @@ Rules the loader enforces:
 | --- | --- | --- | --- |
 | `name` | string | yes | The exact model id sent to the upstream. |
 | `capabilities` | list | no | Capability classes this model can serve. Defaults to `[default]`. Must be non-empty. |
+| `context_window` | int | no | Max input+output tokens the model accepts. When set, requests larger than the window are routed to models that fit (falling back to all models if none fit). |
 
 `capabilities` drives capability routing. A model is eligible for a request only
 when its set is a **superset** of the requested class, so a vision model can
@@ -268,6 +269,7 @@ providers[].key_env
 providers[].api_key
 providers[].models[].name
 providers[].models[].capabilities
+providers[].models[].context_window
 auth
 auth.mode
 auth.keys_file

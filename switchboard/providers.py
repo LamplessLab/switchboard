@@ -41,7 +41,7 @@ COST_TIERS = ("free", "cheap", "mid", "premium")
 _PROVIDER_FIELDS = frozenset(
     {"name", "kind", "base_url", "models", "cost_tier", "key_env", "api_key"}
 )
-_MODEL_FIELDS = frozenset({"name", "capabilities"})
+_MODEL_FIELDS = frozenset({"name", "capabilities", "context_window"})
 _REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env", "api_key"}
 
 
@@ -92,6 +92,7 @@ class Model:
 
     name: str
     capabilities: frozenset[str] = frozenset({"default"})
+    context_window: int | None = None
 
     def __post_init__(self) -> None:
         if not _is_str(self.name):
@@ -108,6 +109,15 @@ class Model:
             raise ValidationError(
                 f"model {self.name!r}: unknown capability class(es) {unknown}; "
                 f"allowed: {sorted(CAPABILITY_CLASSES)}"
+            )
+        if self.context_window is not None and (
+            not isinstance(self.context_window, int)
+            or isinstance(self.context_window, bool)
+            or self.context_window <= 0
+        ):
+            raise ValidationError(
+                f"model {self.name!r}: context_window must be a positive integer, "
+                f"got {self.context_window!r}"
             )
 
     def has(self, capability: str) -> bool:
@@ -210,7 +220,15 @@ def _parse_model(raw: object, where: str) -> Model:
                 f"{where}: unknown capability class {cap!r}; allowed: {sorted(CAPABILITY_CLASSES)}"
             )
         caps.add(cap)
-    return Model(name, frozenset(caps))
+    ctx_raw = raw.get("context_window")
+    context_window: int | None = None
+    if ctx_raw is not None:
+        if not isinstance(ctx_raw, int) or isinstance(ctx_raw, bool) or ctx_raw <= 0:
+            raise ValidationError(
+                f"{where}: 'context_window' must be a positive integer, got {ctx_raw!r}"
+            )
+        context_window = ctx_raw
+    return Model(name, frozenset(caps), context_window=context_window)
 
 
 def _parse_provider(raw: object, where: str) -> Provider:

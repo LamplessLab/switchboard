@@ -15,7 +15,14 @@ from typing import Any
 
 from switchboard.prices import Price
 from switchboard.providers import Model, Provider
-from switchboard.server import LATENCY_WINDOW_SIZE, ProxyConfig, latency_percentiles, make_server
+from switchboard.routing import Candidate
+from switchboard.server import (
+    LATENCY_WINDOW_SIZE,
+    ProxyConfig,
+    _filter_by_context,
+    latency_percentiles,
+    make_server,
+)
 
 
 def test_latency_percentiles_table() -> None:
@@ -645,7 +652,7 @@ def test_stream_true_relays_sse_bytes() -> None:
     transport = FakeTransport([(200, _sse_body())])  # type: ignore[arg-type]
     server, base = _start_server(transport=transport)
     try:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             f"{base}/v1/chat/completions",
             data=json.dumps(
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "stream": True}
@@ -653,7 +660,7 @@ def test_stream_true_relays_sse_bytes() -> None:
             headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
             assert resp.headers["Content-Type"] == "text/event-stream"
             assert "no-cache" in resp.headers.get("Cache-Control", "")
             raw = resp.read()
@@ -667,10 +674,12 @@ def test_stream_true_relays_sse_bytes() -> None:
 def test_stream_true_fails_over_before_first_byte() -> None:
     # Alpha 413s (payload too big for it) -> switchboard must NOT relay
     # the error; it retries beta and relays beta's SSE stream.
-    transport = FakeTransport([(413, {"error": {"message": "max tokens exceeded"}}), (200, _sse_body())])  # type: ignore[arg-type]
+    transport = FakeTransport(
+        [(413, {"error": {"message": "max tokens exceeded"}}), (200, _sse_body())]
+    )  # type: ignore[arg-type]
     server, base = _start_server(transport=transport)
     try:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             f"{base}/v1/chat/completions",
             data=json.dumps(
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "stream": True}
@@ -678,7 +687,7 @@ def test_stream_true_fails_over_before_first_byte() -> None:
             headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
             assert resp.headers["Content-Type"] == "text/event-stream"
             assert b"[DONE]" in resp.read()
         assert len(transport.calls) == 2
@@ -699,7 +708,7 @@ def test_capacity_4xx_fails_over_non_stream() -> None:
     )
     server, base = _start_server(transport=transport)
     try:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             f"{base}/v1/chat/completions",
             data=json.dumps(
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
@@ -707,7 +716,7 @@ def test_capacity_4xx_fails_over_non_stream() -> None:
             headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
             assert resp.status == 200
             assert json.load(resp)["choices"][0]["message"]["content"] == "ok"
         assert len(transport.calls) == 2
@@ -720,11 +729,21 @@ def test_genuine_client_error_passes_through() -> None:
     # 400 with non-capacity wording must NOT fail over — retrying a bad
     # request elsewhere is futile and burns quota.
     transport = FakeTransport(
-        [(400, {"error": {"message": "messages: cannot be empty", "type": "invalid_request_error"}})]
+        [
+            (
+                400,
+                {
+                    "error": {
+                        "message": "messages: cannot be empty",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+        ]
     )
     server, base = _start_server(transport=transport)
     try:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             f"{base}/v1/chat/completions",
             data=json.dumps(
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
@@ -733,7 +752,7 @@ def test_genuine_client_error_passes_through() -> None:
             method="POST",
         )
         try:
-            urllib.request.urlopen(req, timeout=10)
+            urllib.request.urlopen(req, timeout=10)  # noqa: S310
             raise AssertionError("expected 400 pass-through")
         except urllib.error.HTTPError as exc:
             assert exc.code == 400
@@ -742,3 +761,91 @@ def test_genuine_client_error_passes_through() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# SLICE: context-window-aware routing (2026-12-05)
+# ---------------------------------------------------------------------------
+
+
+def _model(name: str, caps: frozenset[str], ctx: int | None):
+    return Model(name=name, capabilities=caps, context_window=ctx)
+
+
+def test_large_payload_skips_small_context_model() -> None:
+    # alpha: 8k window; beta: 128k window. 60k-token payload must land on beta.
+    providers = [
+        Provider(
+            name="alpha",
+            kind="remote",
+            base_url="https://alpha.example",
+            models=(_model("small-model", frozenset({"text"}), 8_000),),
+            cost_tier="cheap",
+        ),
+        Provider(
+            name="beta",
+            kind="remote",
+            base_url="https://beta.example",
+            models=(_model("big-model", frozenset({"text"}), 128_000),),
+            cost_tier="mid",
+        ),
+    ]
+    transport = FakeTransport([(200, {"choices": [{"message": {"content": "ok"}}], "usage": {}})])
+    server, base = _start_server(providers=providers, transport=transport)
+    try:
+        payload = {
+            "model": "auto",
+            "messages": [{"role": "user", "content": "x" * 240_000}],  # ~60k tokens
+        }
+        req = urllib.request.Request(  # noqa: S310
+            f"{base}/v1/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+            assert resp.status == 200
+        assert transport.calls[0].body["model"] == "big-model"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_all_models_too_small_still_attempted() -> None:
+    # Every model fits worse than the payload -> routing must NOT dead-end;
+    # keep all candidates and let the upstream answer honestly.
+    providers = [
+        Provider(
+            name="alpha",
+            kind="remote",
+            base_url="https://alpha.example",
+            models=(_model("small-model", frozenset({"text"}), 8_000),),
+            cost_tier="cheap",
+        ),
+    ]
+    transport = FakeTransport([(200, {"choices": [{"message": {"content": "ok"}}], "usage": {}})])
+    server, base = _start_server(providers=providers, transport=transport)
+    try:
+        payload = {
+            "model": "auto",
+            "messages": [{"role": "user", "content": "x" * 240_000}],
+        }
+        req = urllib.request.Request(  # noqa: S310
+            f"{base}/v1/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+            assert resp.status == 200
+        assert transport.calls[0].body["model"] == "small-model"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_unknown_context_window_always_fits() -> None:
+    candidates = [
+        Candidate(provider="p", cost_tier="cheap", model=_model("m", frozenset({"text"}), None))
+    ]
+    assert _filter_by_context(candidates, 999_999_999) == candidates
