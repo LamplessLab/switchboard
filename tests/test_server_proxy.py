@@ -626,3 +626,119 @@ def test_unknown_path_404() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# SLICE: streaming SSE relay + capacity-aware 4xx failover (2026-12-05)
+# ---------------------------------------------------------------------------
+
+
+def _sse_body() -> bytes:
+    return (
+        b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+        b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+
+def test_stream_true_relays_sse_bytes() -> None:
+    transport = FakeTransport([(200, _sse_body())])  # type: ignore[arg-type]
+    server, base = _start_server(transport=transport)
+    try:
+        req = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps(
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+            ).encode(),
+            headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert resp.headers["Content-Type"] == "text/event-stream"
+            assert "no-cache" in resp.headers.get("Cache-Control", "")
+            raw = resp.read()
+        assert b"data: {" in raw and b"[DONE]" in raw
+        assert transport.calls[0].body["stream"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_stream_true_fails_over_before_first_byte() -> None:
+    # Alpha 413s (payload too big for it) -> switchboard must NOT relay
+    # the error; it retries beta and relays beta's SSE stream.
+    transport = FakeTransport([(413, {"error": {"message": "max tokens exceeded"}}), (200, _sse_body())])  # type: ignore[arg-type]
+    server, base = _start_server(transport=transport)
+    try:
+        req = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps(
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+            ).encode(),
+            headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert resp.headers["Content-Type"] == "text/event-stream"
+            assert b"[DONE]" in resp.read()
+        assert len(transport.calls) == 2
+        assert transport.calls[0].body["model"] != transport.calls[1].body["model"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_capacity_4xx_fails_over_non_stream() -> None:
+    # 413 from alpha (capacity) fails over to beta and succeeds; a
+    # genuine 400 client error still passes through untouched.
+    transport = FakeTransport(
+        [
+            (413, {"error": {"message": "request entity too large"}}),
+            (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}}),
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        req = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps(
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+            ).encode(),
+            headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert resp.status == 200
+            assert json.load(resp)["choices"][0]["message"]["content"] == "ok"
+        assert len(transport.calls) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_genuine_client_error_passes_through() -> None:
+    # 400 with non-capacity wording must NOT fail over — retrying a bad
+    # request elsewhere is futile and burns quota.
+    transport = FakeTransport(
+        [(400, {"error": {"message": "messages: cannot be empty", "type": "invalid_request_error"}})]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        req = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps(
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+            ).encode(),
+            headers={"Authorization": f"Bearer {AUTH_TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            raise AssertionError("expected 400 pass-through")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+            assert "cannot be empty" in exc.read().decode()
+        assert len(transport.calls) == 1
+    finally:
+        server.shutdown()
+        server.server_close()

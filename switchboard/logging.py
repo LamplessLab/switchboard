@@ -193,13 +193,15 @@ class RequestLogger:
         ts: float | None = None,
         tokens_in: int = 0,
         tokens_out: int = 0,
+        stream: bool = False,
     ) -> None:
         """Write one record for ``request_id``.
 
         The record carries ``request_id``, ``ts``, ``klass``,
         ``chosen_provider``, ``chosen_model``, ``latency_ms``, ``outcome``,
-        ``spend_usd`` and the token counts ``tokens_in``/``tokens_out``
-        (0 when unknown — e.g. pre-token-logging records). Credential-looking
+        ``spend_usd``, the token counts ``tokens_in``/``tokens_out``
+        (0 when unknown — e.g. pre-token-logging records), and ``stream``
+        (whether the request was an SSE stream). Credential-looking
         names or values raise :class:`LoggingError` and nothing is written.
         """
         request_id = _require_text(request_id, "request_id")
@@ -235,6 +237,7 @@ class RequestLogger:
             "spend_usd": spend_usd,
             "tokens_in": tokens_in_value,
             "tokens_out": tokens_out_value,
+            "stream": bool(stream),
         }
         for key, value in record.items():
             found = _credential_field(key, value)

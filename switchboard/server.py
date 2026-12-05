@@ -15,6 +15,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -56,10 +57,19 @@ from switchboard.prices import Price
 from switchboard.providers import Provider
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
 
-Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, dict[str, Any]]]
+Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
 Clock = Callable[[], float]
 Rng = Any  # object with random() -> float, like random.Random
 LATENCY_WINDOW_SIZE = 100
+
+# Capacity-shaped 4xx: upstream too busy, request too large for that model.
+# These are retryable against a different ranked candidate; a genuine
+# client error (auth, bad payload) still passes through untouched.
+_CAPACITY_RE = re.compile(
+    r"rate limit|too many requests|overloaded|capacity|context length|"
+    r"maximum context|payload too large|token limit|resource exhausted",
+    re.IGNORECASE,
+)
 
 
 def latency_percentiles(samples: Sequence[float]) -> dict[str, float | int]:
@@ -496,6 +506,11 @@ def _http_transport(
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
         with urlrequest.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            # Streaming path: relay upstream SSE bytes untouched — never
+            # JSON-parse a chunked SSE body (that produced the
+            # "empty stream with no finish_reason" failures).
+            if body.get("stream"):
+                return resp.status, resp.read()
             payload = json.loads(resp.read().decode("utf-8"))
             if not isinstance(payload, dict):
                 return resp.status, {
@@ -612,6 +627,7 @@ class _Handler(BaseHTTPRequestHandler):
         spend_usd: float = 0.0,
         tokens_in: int = 0,
         tokens_out: int = 0,
+        stream: bool = False,
     ) -> None:
         if self._request_id is None:
             return
@@ -624,6 +640,7 @@ class _Handler(BaseHTTPRequestHandler):
             spend_usd=spend_usd,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            stream=stream,
         )
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -631,6 +648,17 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        if self._request_id is not None:
+            self.send_header("X-Request-ID", self._request_id)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_stream_bytes(self, raw: bytes) -> None:
+        """Relay an upstream SSE stream verbatim to the client."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
         if self._request_id is not None:
             self.send_header("X-Request-ID", self._request_id)
         self.end_headers()
@@ -1008,8 +1036,9 @@ class _Handler(BaseHTTPRequestHandler):
 
             forward = dict(payload)
             forward["model"] = model_name
-            # non-streaming only
-            forward["stream"] = False
+            # Streaming: forward the client's stream flag so SSE is relayed
+            # end-to-end; non-stream requests keep the transport's JSON path.
+            forward["stream"] = bool(payload.get("stream"))
 
             attempt_started = time.perf_counter()
             try:
@@ -1049,7 +1078,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
 
             # 429 rate limits, 402 billing exhaustion and 5xx open the
-            # breaker; other 4xx client errors pass through untouched.
+            # breaker; other 4xx client errors pass through untouched —
+            # EXCEPT capacity-shaped 4xx (413, or 400/429 bodies saying
+            # rate-limited/overloaded/context-too-big), which should retry
+            # the next ranked candidate first: a model that is too small
+            # or too busy is not proof the task cannot be served.
             error_value = upstream.get("error") if isinstance(upstream, dict) else None
             error_message = (
                 str(error_value.get("message", "")).lower() if isinstance(error_value, dict) else ""
@@ -1057,7 +1090,10 @@ class _Handler(BaseHTTPRequestHandler):
             model_not_found = status == 400 and (
                 "model-not-found" in error_message or "model not found" in error_message
             )
-            failover_worthy = status == 429 or status == 402 or status >= 500 or model_not_found
+            capacity_4xx = status == 413 or _CAPACITY_RE.search(error_message) is not None
+            failover_worthy = (
+                status == 429 or status == 402 or status >= 500 or model_not_found or capacity_4xx
+            )
             self.config.breaker_states[chosen_provider] = breaker_transition(
                 self.config.breaker_states.get(chosen_provider, BreakerState()),
                 now=self.config.now(),
@@ -1081,6 +1117,47 @@ class _Handler(BaseHTTPRequestHandler):
                     else _json_error("upstream returned non-object JSON", "upstream_error")
                 )
                 continue
+
+            # Streaming response: relay upstream SSE bytes verbatim with
+            # SSE headers. Failover already happened before this point —
+            # once bytes flow, a mid-stream upstream error is the
+            # upstream's problem (clients see truncated SSE, breakers
+            # record the outcome).
+            if isinstance(upstream, bytes):
+                self.config.breaker_states[chosen_provider] = breaker_transition(
+                    self.config.breaker_states.get(chosen_provider, BreakerState()),
+                    now=self.config.now(),
+                    success=True,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
+                model_key = _model_breaker_key(candidate)
+                self.config.breaker_states[model_key] = breaker_transition(
+                    self.config.breaker_states.get(model_key, BreakerState()),
+                    now=self.config.now(),
+                    success=True,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
+                if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
+                    monitor.add(
+                        {
+                            "ts": self.config.now(),
+                            "latency_ms": (time.perf_counter() - attempt_started) * 1000,
+                            "outcome": "ok" if status < 400 else "error",
+                        },
+                        now=self.config.now(),
+                    )
+                self._send_stream_bytes(upstream)
+                self._log_request(
+                    klass=klass,
+                    outcome="ok" if status < 400 else "error",
+                    chosen_provider=chosen_provider,
+                    chosen_model=chosen_model,
+                    spend_usd=projected,
+                    tokens_in=tokens_in,
+                )
+                return
             if not isinstance(upstream, dict):
                 last_status = HTTPStatus.BAD_GATEWAY
                 last_upstream = _json_error("upstream returned non-object JSON", "upstream_error")
@@ -1126,6 +1203,7 @@ class _Handler(BaseHTTPRequestHandler):
                 spend_usd=projected,
                 tokens_in=tok_in,
                 tokens_out=tok_out,
+                stream=bool(payload.get("stream")),
             )
             return
 
@@ -1149,6 +1227,7 @@ class _Handler(BaseHTTPRequestHandler):
             chosen_provider=chosen_provider,
             chosen_model=chosen_model,
             spend_usd=projected,
+            stream=bool(payload.get("stream")),
         )
         return
 

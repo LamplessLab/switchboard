@@ -54,6 +54,7 @@ RECORD_KEYS = {
     "spend_usd",
     "tokens_in",
     "tokens_out",
+    "stream",
 }
 
 OK_RESPONSE = (
