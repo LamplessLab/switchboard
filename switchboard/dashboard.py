@@ -42,55 +42,59 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="10">
-<title>switchboard dashboard</title>
+<title>switchboard — router console</title>
 <style>
 __CSS__
 </style>
 </head>
 <body>
-<h1>switchboard dashboard</h1>
-<section id="requests">
-<h2>Requests</h2>
-<p id="req-1h">Requests last 1h: __REQ_1H__</p>
-<p id="req-24h">Requests last 24h: __REQ_24H__</p>
+<header class="topbar">
+  <div class="brand">
+    <span class="dot"></span>SWITCHBOARD<span class="sep">//</span>ROUTER CONSOLE
+  </div>
+  <div class="sub">router.lampless.cn &middot; auto-refresh 10s</div>
+</header>
+<main>
+<section class="kpis">
+  <div class="kpi">
+    <div class="kpi-label">24H REQUESTS</div>
+    <div class="kpi-value" id="req-24h">__REQ_24H__</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">1H REQUESTS</div>
+    <div class="kpi-value" id="req-1h">__REQ_1H__</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">SPEND TODAY</div>
+    <div class="kpi-value" id="spend-today">__SPEND__ USD</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">AUTH MODE</div>
+    <div class="kpi-value small" id="auth-mode">__AUTH_MODE__</div>
+  </div>
 </section>
-<section id="models">
-<h2>Models</h2>
-<table>
-<thead>
-<tr><th>model</th><th>requests</th><th>avg latency (ms)</th><th>success rate</th></tr>
-</thead>
-<tbody>
-__MODELS_ROWS__
-</tbody>
-</table>
+<section class="panel">
+  <h2>MODELS</h2>
+  <table class="grid">
+    <thead>
+      <tr><th>model</th><th>requests</th><th>avg latency</th><th>success</th><th>share</th></tr>
+    </thead>
+    <tbody>__MODELS_ROWS__</tbody>
+  </table>
 </section>
-<section id="classes">
-<h2>Classes</h2>
-<table>
-<thead><tr><th>class</th><th>requests</th></tr></thead>
-<tbody>
-__CLASSES_ROWS__
-</tbody>
-</table>
+<section class="panel">
+  <h2>BREAKERS</h2>
+  <table class="grid breakers">
+    <thead><tr><th>provider</th><th>state</th></tr></thead>
+    <tbody>__BREAKERS_ROWS__</tbody>
+  </table>
 </section>
-<section id="breakers">
-<h2>Breakers</h2>
-<table>
-<thead><tr><th>provider</th><th>state</th></tr></thead>
-<tbody>
-__BREAKERS_ROWS__
-</tbody>
-</table>
+<section class="panel">
+  <h2>CLASSES</h2>
+  <div class="chips" id="classes">__CLASSES_ROWS__</div>
 </section>
-<section id="spend">
-<h2>Spend today</h2>
-<p id="spend-today">Spend today: __SPEND__ USD</p>
-</section>
-<section id="auth">
-<h2>Auth mode</h2>
-<p id="auth-mode">Auth mode: __AUTH_MODE__</p>
-</section>
+</main>
+<footer class="foot">self-hosted &middot; read-only &middot; no secrets rendered</footer>
 <script>
 const DASHBOARD_DATA = __DATA__;
 (function () {
@@ -99,10 +103,32 @@ const DASHBOARD_DATA = __DATA__;
     var el = document.getElementById(id);
     if (el) { el.textContent = text; }
   }
-  setText('req-1h', 'Requests last 1h: ' + data.requests_last_1h);
-  setText('req-24h', 'Requests last 24h: ' + data.requests_last_24h);
-  setText('spend-today', 'Spend today: ' + data.spend_today.toFixed(4) + ' USD');
-  setText('auth-mode', 'Auth mode: ' + data.auth_mode);
+  setText('req-1h', String(data.requests_last_1h));
+  setText('req-24h', String(data.requests_last_24h));
+  setText('spend-today', data.spend_today.toFixed(4) + ' USD');
+  setText('auth-mode', data.auth_mode);
+  var total = data.requests_last_24h || 0;
+  document.querySelectorAll('table.grid tbody tr').forEach(function (row) {
+    var cells = row.querySelectorAll('td');
+    if (cells.length === 4) {
+      var n = parseInt(cells[1].textContent, 10) || 0;
+      var pct = total > 0 ? Math.round((n / total) * 100) : 0;
+      var bar = document.createElement('td');
+      bar.className = 'share';
+      var track = document.createElement('div');
+      track.className = 'track';
+      var fill = document.createElement('div');
+      fill.className = 'fill';
+      fill.style.width = pct + '%';
+      track.appendChild(fill);
+      bar.appendChild(track);
+      row.appendChild(bar);
+    }
+  });
+  document.querySelectorAll('table.breakers tbody td:nth-child(2)').forEach(function (cell) {
+    var s = cell.textContent.trim().toLowerCase();
+    cell.className = 'pill ' + (s === 'healthy' ? 'ok' : s === 'open' ? 'bad' : 'warn');
+  });
 })();
 </script>
 </body>
@@ -110,25 +136,163 @@ const DASHBOARD_DATA = __DATA__;
 """
 
 _CSS = """\
+:root {
+  --ink: #0e1116;
+  --panel: #141a22;
+  --line: #242e3a;
+  --text: #d7dee8;
+  --dim: #7d8a9c;
+  --coral: #ff6b52;
+  --lime: #a3e635;
+  --amber: #f0b429;
+}
+* { box-sizing: border-box; }
 body {
-  font-family: system-ui, sans-serif;
-  margin: 2rem;
-  color: #111;
+  margin: 0;
+  background: var(--ink);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font-size: 14px;
 }
-h1 {
-  font-size: 1.5rem;
+.topbar {
+  border-bottom: 1px solid var(--line);
+  padding: 1rem 2rem;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
 }
-table {
+.brand {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.95rem;
+  letter-spacing: 0.14em;
+  font-weight: 600;
+}
+.brand .dot {
+  display: inline-block;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--coral);
+  margin-right: 0.6em;
+  animation: pulse 2s infinite;
+}
+@keyframes pulse { 50% { opacity: 0.35; } }
+.brand .sep { color: var(--coral); margin: 0 0.35em; }
+.sub {
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+  text-transform: uppercase;
+}
+main { max-width: 980px; margin: 0 auto; padding: 2rem 1rem 4rem; }
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  margin-bottom: 1.5rem;
+}
+.kpi {
+  background: var(--panel);
+  padding: 1rem 1.25rem;
+}
+.kpi-label {
+  font-family: ui-monospace, monospace;
+  font-size: 0.65rem;
+  letter-spacing: 0.16em;
+  color: var(--dim);
+  margin-bottom: 0.5rem;
+}
+.kpi-value {
+  font-family: ui-monospace, monospace;
+  font-size: 1.7rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.kpi-value.small { font-size: 1.05rem; }
+.panel {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 1.25rem 1.5rem;
+  margin-bottom: 1.5rem;
+}
+.panel h2 {
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.18em;
+  color: var(--dim);
+  font-weight: 600;
+  margin: 0 0 1rem;
+}
+table.grid {
+  width: 100%;
   border-collapse: collapse;
-  margin-top: 0.5rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
 }
-th, td {
-  border: 1px solid #ccc;
-  padding: 0.25rem 0.5rem;
+table.grid th {
   text-align: left;
+  font-weight: 500;
+  color: var(--dim);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.65rem;
+  border-bottom: 1px solid var(--line);
+  padding: 0 0.75rem 0.6rem;
 }
-th {
-  background: #f2f2f2;
+table.grid td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+table.grid tbody tr:last-child td { border-bottom: none; }
+td.share { width: 24%; }
+.track {
+  background: #1b232e;
+  border-radius: 2px;
+  height: 6px;
+  overflow: hidden;
+}
+.fill {
+  background: var(--coral);
+  height: 100%;
+  border-radius: 2px;
+}
+.pill {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  border-radius: 2px;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+}
+.pill.ok { color: var(--lime); border-color: var(--lime); }
+.pill.bad { color: var(--coral); border-color: var(--coral); }
+.pill.warn { color: var(--amber); border-color: var(--amber); }
+.chips { font-family: ui-monospace, monospace; font-size: 0.8rem; }
+.chips tr {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.35rem 0.75rem;
+  margin: 0 0.5rem 0.5rem 0;
+  background: #1b232e;
+}
+.chips td:first-child { color: var(--text); }
+.chips td:last-child { color: var(--dim); text-align: right; }
+.foot {
+  border-top: 1px solid var(--line);
+  font-family: ui-monospace, monospace;
+  font-size: 0.65rem;
+  letter-spacing: 0.14em;
+  color: var(--dim);
+  text-transform: uppercase;
+  padding: 1rem 2rem;
+  text-align: center;
 }
 """
 

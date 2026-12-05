@@ -292,14 +292,14 @@ def test_render_dashboard_html_contract() -> None:
     assert "<style>" in html and "</style>" in html
     assert "<script>" in html and "</script>" in html
     assert '<meta http-equiv="refresh" content="10">' in html
-    assert "Requests last 1h: 2" in html
-    assert "Requests last 24h: 2" in html
+    assert 'id="req-1h">2<' in html
+    assert 'id="req-24h">2<' in html
     assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html
     assert "<td>m2</td><td>2</td><td>3.0</td><td>100%</td>" in html
     assert "<td>text</td><td>3</td>" in html
     assert "<td>vision</td><td>1</td>" in html
-    assert "Spend today: 0.0300 USD" in html
-    assert "Auth mode: bearer" in html
+    assert 'id="spend-today">0.0300 USD<' in html
+    assert 'id="auth-mode">bearer<' in html
     assert "<link" not in html
     assert "src=" not in html
     assert "href=" not in html
@@ -379,8 +379,8 @@ def test_dashboard_html_and_stats_match_log_data(
         status, headers, html_body = _get(f"{url}/dashboard", auth=TOKEN)
         assert status == 200
         assert "text/html" in headers.get("content-type", "")
-        assert "Requests last 1h: 2" in html_body
-        assert "Spend today: 0.0300 USD" in html_body
+        assert 'id="req-1h">2<' in html_body
+        assert 'id="spend-today">0.0300 USD<' in html_body
         assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html_body
         assert 'http-equiv="refresh"' in html_body
         assert 'content="10"' in html_body
@@ -397,7 +397,7 @@ def test_dashboard_html_and_stats_match_log_data(
         assert data["spend_today"] == pytest.approx(0.03)
         assert "req-" not in body
         assert f"const DASHBOARD_DATA = {json.dumps(data)};" in html_body
-        for heading in ("Models", "Classes", "Breakers", "Spend today", "Auth mode"):
+        for heading in ("MODELS", "BREAKERS", "CLASSES"):
             assert heading in html_body
     finally:
         server.shutdown()
@@ -418,7 +418,7 @@ def test_dashboard_missing_log_renders_zeros_over_http(
         assert data["spend_today"] == 0.0
         status, _, body = _get(f"{url}/dashboard", auth=TOKEN)
         assert status == 200
-        assert "Spend today: 0.0000 USD" in body
+        assert 'id="spend-today">0.0000 USD<' in body
     finally:
         server.shutdown()
         server.server_close()
