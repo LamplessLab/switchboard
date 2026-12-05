@@ -1,10 +1,10 @@
 """PLAN 8.2 — OpenRouter decision model client and rules fallback.
 
-The decision model is advisory: it classifies a request (its declared
-capability class, the message length, and the capability names offered
-to the router) and its answer is used only if it names a known
-capability class. Every failure — missing API key, HTTP error,
-malformed answer, or timeout — is reported as ``None`` so the caller
+The decision model is advisory: it classifies a request with the
+Decisions API (one ``choice`` question over the capability classes)
+and its answer is used only if it names a known capability class.
+Every failure — missing API key, HTTP error, malformed response,
+unknown class, or timeout — is reported as ``None`` so the caller
 falls back to the rules policy; a dead decider can never fail a
 request.
 """
@@ -20,9 +20,30 @@ from urllib import request as urlrequest
 from switchboard.policy import DecisionModelPolicy
 from switchboard.providers import CAPABILITY_CLASSES
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 API_KEY_ENV = "OPENROUTER_API_KEY"
 MAX_TIMEOUT_S = 3.0
+
+# The pinned decision model: the non-free perplexity/pplx-decider-v1.3
+# 404s on the Decisions API, this ID is the working one.
+DEFAULT_MODEL = "perplexity/pplx-decider-v1.3:free"
+
+# The Decisions API question that classifies the request: pick one
+# capability class. ``criteria`` maps each class to a definition.
+DECISION_QUESTION = "klass"
+DECISION_QUESTIONS: dict[str, dict[str, Any]] = {
+    DECISION_QUESTION: {
+        "type": "choice",
+        "instructions": "Pick the capability class for this request.",
+        "criteria": {
+            "text": "ordinary text",
+            "long": "long output or long context",
+            "vision": "image understanding",
+            "fast": "tiny quick request",
+            "default": "other",
+        },
+    }
+}
 
 # A transport posts a JSON body to an endpoint and returns the parsed
 # JSON object response; tests stub this layer instead of the network.
@@ -50,32 +71,34 @@ def _urllib_post(
     return payload
 
 
+def _state(request_class: str, message_length: int, capabilities: Sequence[str]) -> str:
+    """Build the JSON-string state: the message length and a short preview."""
+    preview_parts = [request_class, f"message_length={message_length}"]
+    if capabilities:
+        preview_parts.append("capabilities=" + ",".join(capabilities))
+    state = json.dumps(
+        {"message_length": message_length, "preview": " ".join(preview_parts)},
+        separators=(",", ":"),
+    )
+    return state
+
+
 def _class_from_payload(payload: object) -> str | None:
-    """Extract the ``class`` from an OpenRouter chat completion payload."""
+    """Extract the validated class from a Decisions API payload."""
     if not isinstance(payload, dict):
         return None
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
+    answers = payload.get("answers")
+    if not isinstance(answers, dict):
         return None
-    first = choices[0]
-    if not isinstance(first, Mapping):
+    answer = answers.get(DECISION_QUESTION)
+    if not isinstance(answer, Mapping):
         return None
-    message = first.get("message")
-    if not isinstance(message, Mapping):
+    if answer.get("type", "choice") != "choice":
         return None
-    content = message.get("content")
-    if not isinstance(content, str):
+    choice = answer.get("choice")
+    if not _is_capability_class(choice):
         return None
-    try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    value = parsed.get("class")
-    if not _is_capability_class(value):
-        return None
-    return value
+    return choice
 
 
 def rule_class(request_class: str, message_length: int, capabilities: Sequence[str]) -> str:
@@ -97,7 +120,7 @@ class RulesPolicy:
 
 
 class OpenRouterDecider:
-    """Advisory decision model backed by an OpenRouter chat completion.
+    """Advisory decision model backed by the OpenRouter Decisions API.
 
     The API key is read from :data:`API_KEY_ENV` unless one is injected.
     The key is used only in the request headers and is never stored,
@@ -106,14 +129,14 @@ class OpenRouterDecider:
 
     def __init__(
         self,
-        model: str,
+        model: str | None = None,
         *,
         api_key: str | None = None,
         timeout: float = MAX_TIMEOUT_S,
-        url: str = OPENROUTER_URL,
+        url: str = DECISIONS_URL,
         post: Transport | None = None,
     ) -> None:
-        self.model = model
+        self.model = model if model is not None else DEFAULT_MODEL
         self._api_key = api_key
         self._timeout = min(timeout, MAX_TIMEOUT_S)
         self._url = url
@@ -129,18 +152,10 @@ class OpenRouterDecider:
             api_key = self._api_key if self._api_key is not None else os.environ.get(API_KEY_ENV)
             if not api_key:
                 return None
-            summary = json.dumps(
-                {
-                    "request_class": request_class,
-                    "message_length": message_length,
-                    "capabilities": list(capabilities),
-                },
-                separators=(",", ":"),
-            )
             body: dict[str, Any] = {
                 "model": self.model,
-                "messages": [{"role": "user", "content": summary}],
-                "response_format": {"type": "json_object"},
+                "state": _state(request_class, message_length, capabilities),
+                "questions": DECISION_QUESTIONS,
             }
             headers = {
                 "Authorization": f"Bearer {api_key}",
@@ -208,8 +223,11 @@ def create_policy(config: Mapping[str, object] | None = None) -> RulesPolicy | F
 
 __all__ = [
     "API_KEY_ENV",
+    "DECISIONS_URL",
+    "DECISION_QUESTION",
+    "DECISION_QUESTIONS",
+    "DEFAULT_MODEL",
     "MAX_TIMEOUT_S",
-    "OPENROUTER_URL",
     "FallbackPolicy",
     "OpenRouterDecider",
     "RulesPolicy",
