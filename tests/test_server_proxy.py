@@ -248,6 +248,61 @@ def test_no_capable_model_fails_closed() -> None:
         assert transport.calls == []
     finally:
         server.shutdown()
+
+
+def test_requested_model_capability_mismatch_names_the_class() -> None:
+    # An explicit model that exists but lacks the required capability must
+    # fail closed naming the CAPABILITY — not a breaker excuse.
+    transport = FakeTransport()
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {
+                "model": "cheap-model",
+                "messages": [{"role": "user", "content": "hi"}],
+                "x_switchboard_class": "vision",
+            },
+        )
+        assert status == 503
+        assert payload["error"]["type"] == "routing_error"
+        assert "does not satisfy class 'vision'" in payload["error"]["message"]
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_requested_model_behind_open_breaker_says_so() -> None:
+    # A model that DOES satisfy the class but whose provider breaker is
+    # open must report the breaker — never claim a capability mismatch
+    # (that lie sends operators hunting in the wrong place).
+    transport = FakeTransport(
+        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 8
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        # Trip alpha's breaker: each request failovers alpha once.
+        for _ in range(4):
+            status, _payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert status >= 400
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert status == 503
+        assert payload["error"]["type"] == "routing_error"
+        assert "temporarily unavailable" in payload["error"]["message"]
+        assert "breaker open" in payload["error"]["message"]
+        assert "alpha" in payload["error"]["message"]
+    finally:
+        server.shutdown()
         server.server_close()
 
 

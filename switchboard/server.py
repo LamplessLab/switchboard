@@ -267,12 +267,33 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             available.append(candidate)
     ranked = available
     if requested is not None:
-        ranked = [c for c in ranked if c.model.name == requested]
-        if not ranked:
+        # Match against the capability-filtered ranking BEFORE the breaker
+        # filter, so "does not satisfy class" only fires for a real
+        # capability mismatch — never for a breaker exclusion (which must
+        # say so instead of lying about capabilities).
+        all_matches = [
+            c for c in _candidates_for_class(config.providers, class_name)
+            if c.model.name == requested
+        ]
+        if not all_matches:
             # model exists but doesn't satisfy class? fail closed
             exists = _provider_for_model(config.providers, requested) is not None
             if exists:
                 raise LookupError(f"model {requested!r} does not satisfy class {class_name!r}")
+            raise LookupError(f"no model available for request (model={requested!r})")
+        ranked = [c for c in available if c.model.name == requested]
+        if not ranked:
+            state = breaker_transition(
+                config.breaker_states.get(all_matches[0].provider, BreakerState()),
+                now=now,
+                failure_threshold=config.breaker_failure_threshold,
+                cooldown_s=config.breaker_cooldown_s,
+            )
+            if state.mode == "open":
+                raise LookupError(
+                    f"model {requested!r} is temporarily unavailable "
+                    f"(provider {all_matches[0].provider!r} breaker open)"
+                )
             raise LookupError(f"no model available for request (model={requested!r})")
     if not ranked:
         raise LookupError(f"no model available for class {class_name!r}")
