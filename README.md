@@ -127,3 +127,12 @@ The switchboard's contribution is narrow and specific: **capability superset rou
 ## License
 
 MIT
+
+## Quick Install
+
+    pip install switchboard
+    lampd --help
+
+Copy `switchboard.yaml`, export `SWITCHBOARD_AUTH_TOKEN=<token>`, then run:
+
+    lampd serve --config switchboard.yaml

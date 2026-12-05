@@ -1,0 +1,43 @@
+# Install
+
+Switchboard is a Python package that installs a `lampd` console script.
+
+## Install
+
+    pip install switchboard
+
+To install from a source checkout:
+
+    pip install .
+
+## First run
+
+`switchboard.yaml` at the repo root is a sample config. Copy it somewhere
+writable and edit as needed:
+
+    cp switchboard.yaml /tmp/switchboard.yaml
+
+Set the required environment variables (token setup below), then start the
+server:
+
+    lampd serve --config /tmp/switchboard.yaml
+
+The server listens on 127.0.0.1:8000 and serves `GET /health`.
+
+## Token setup
+
+`auth.mode: single` requires exactly one bearer token:
+
+    export SWITCHBOARD_AUTH_TOKEN=<your-token>
+
+Provider credentials are read from the environment. A config entry with
+`api_key: ${NAME}` needs `NAME` exported (e.g. `SWITCHBOARD_KEY_X`), and an
+entry with `key_env: NAME` needs `NAME` exported (e.g. `DEEPSEEK_API_KEY`).
+
+## Troubleshooting
+
+- `SWITCHBOARD_AUTH_TOKEN must be set for auth.mode=single (one bearer token)` — export `SWITCHBOARD_AUTH_TOKEN`.
+- `config references ${X} but env var 'X' is unset or empty` — export `X`.
+- `cannot read config <path>` — check the path.
+- Boot fails immediately with a validation message — fix the config or the environment.
+- `lampd: command not found` after install — re-run `pip install switchboard`.
