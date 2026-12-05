@@ -250,6 +250,10 @@ def _candidates_for_class(providers: Sequence[Provider], class_name: str) -> lis
     return select_models(providers, {"class": class_name})
 
 
+def _model_breaker_key(candidate: Candidate) -> str:
+    return f"{candidate.provider}/{candidate.model.name}"
+
+
 def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candidate:
     class_name = _infer_class(payload)
     requested = _resolve_model_name(payload)
@@ -257,13 +261,24 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
     ranked = _candidates_for_class(config.providers, class_name)
     available: list[Candidate] = []
     for candidate in ranked:
-        state = breaker_transition(
+        provider_state = breaker_transition(
             config.breaker_states.get(candidate.provider, BreakerState()),
             now=now,
             failure_threshold=config.breaker_failure_threshold,
             cooldown_s=config.breaker_cooldown_s,
         )
-        if state.mode != "open" and not state.probe_in_flight:
+        model_state = breaker_transition(
+            config.breaker_states.get(_model_breaker_key(candidate), BreakerState()),
+            now=now,
+            failure_threshold=config.breaker_failure_threshold,
+            cooldown_s=config.breaker_cooldown_s,
+        )
+        if (
+            provider_state.mode != "open"
+            and not provider_state.probe_in_flight
+            and model_state.mode != "open"
+            and not model_state.probe_in_flight
+        ):
             available.append(candidate)
     ranked = available
     if requested is not None:
@@ -324,6 +339,16 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         # so the state stays selectable (probe_in_flight must not exclude the
         # very request that initiated the probe — that deadlocks recovery).
         config.breaker_states[chosen.provider] = state
+    model_state = breaker_transition(
+        config.breaker_states.get(_model_breaker_key(chosen), BreakerState()),
+        now=now,
+        failure_threshold=config.breaker_failure_threshold,
+        cooldown_s=config.breaker_cooldown_s,
+    )
+    if model_state.mode == "half-open":
+        # Same no-probe-flag rule as the provider breaker above: the probe runs
+        # in THIS request, so the state stays selectable.
+        config.breaker_states[_model_breaker_key(chosen)] = model_state
     return chosen
 
 
@@ -912,13 +937,24 @@ class _Handler(BaseHTTPRequestHandler):
         # is futile).
         retry_candidates: list[Candidate] = []
         for candidate in _candidates_for_class(self.config.providers, klass):
-            state = breaker_transition(
+            provider_state = breaker_transition(
                 self.config.breaker_states.get(candidate.provider, BreakerState()),
                 now=self.config.now(),
                 failure_threshold=self.config.breaker_failure_threshold,
                 cooldown_s=self.config.breaker_cooldown_s,
             )
-            if state.mode != "open" and not state.probe_in_flight:
+            model_state = breaker_transition(
+                self.config.breaker_states.get(_model_breaker_key(candidate), BreakerState()),
+                now=self.config.now(),
+                failure_threshold=self.config.breaker_failure_threshold,
+                cooldown_s=self.config.breaker_cooldown_s,
+            )
+            if (
+                provider_state.mode != "open"
+                and not provider_state.probe_in_flight
+                and model_state.mode != "open"
+                and not model_state.probe_in_flight
+            ):
                 retry_candidates.append(candidate)
         retry_candidates.sort(key=lambda c: 0 if c.provider == chosen_provider else 1)
         last_status: int = HTTPStatus.BAD_GATEWAY
@@ -964,6 +1000,14 @@ class _Handler(BaseHTTPRequestHandler):
                     failure_threshold=self.config.breaker_failure_threshold,
                     cooldown_s=self.config.breaker_cooldown_s,
                 )
+                model_key = _model_breaker_key(candidate)
+                self.config.breaker_states[model_key] = breaker_transition(
+                    self.config.breaker_states.get(model_key, BreakerState()),
+                    now=self.config.now(),
+                    success=False,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
                 last_status = HTTPStatus.BAD_GATEWAY
                 last_upstream = _json_error(
                     f"upstream request failed: {type(exc).__name__}", "upstream_error"
@@ -972,9 +1016,26 @@ class _Handler(BaseHTTPRequestHandler):
 
             # 429 rate limits, 402 billing exhaustion and 5xx open the
             # breaker; other 4xx client errors pass through untouched.
-            failover_worthy = status == 429 or status == 402 or status >= 500
+            error_value = upstream.get("error") if isinstance(upstream, dict) else None
+            error_message = (
+                str(error_value.get("message", "")).lower()
+                if isinstance(error_value, dict)
+                else ""
+            )
+            model_not_found = status == 400 and (
+                "model-not-found" in error_message or "model not found" in error_message
+            )
+            failover_worthy = status == 429 or status == 402 or status >= 500 or model_not_found
             self.config.breaker_states[chosen_provider] = breaker_transition(
                 self.config.breaker_states.get(chosen_provider, BreakerState()),
+                now=self.config.now(),
+                success=not failover_worthy,
+                failure_threshold=self.config.breaker_failure_threshold,
+                cooldown_s=self.config.breaker_cooldown_s,
+            )
+            model_key = _model_breaker_key(candidate)
+            self.config.breaker_states[model_key] = breaker_transition(
+                self.config.breaker_states.get(model_key, BreakerState()),
                 now=self.config.now(),
                 success=not failover_worthy,
                 failure_threshold=self.config.breaker_failure_threshold,

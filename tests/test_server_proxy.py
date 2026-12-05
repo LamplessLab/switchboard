@@ -80,6 +80,7 @@ def _start_server(**kwargs: Any):
             },
         ),
         timeout_s=kwargs.pop("timeout_s", 10.0),
+        breaker_failure_threshold=kwargs.pop("breaker_failure_threshold", 3),
     )
     server = make_server(("127.0.0.1", 0), config, transport=kwargs.pop("transport"))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -456,6 +457,71 @@ def test_failover_on_402_billing_exhausted() -> None:
         assert status == 200
         assert payload["model"] in {"cheap-model", "pricey-model"}
         assert len(transport.calls) >= 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_model_not_found_breaker_keeps_healthy_sibling_available() -> None:
+    provider = _provider(
+        "nim",
+        "free",
+        [("dead-model", frozenset({"text"})), ("healthy-model", frozenset({"text"}))],
+    )
+    sheet = {
+        "dead-model": Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04"),
+        "healthy-model": Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04"),
+    }
+    transport = FakeTransport(
+        [
+            (400, {"error": {"message": "model-not-found: dead-model"}}),
+            (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
+        ]
+    )
+    server, base = _start_server(providers=[provider], sheet=sheet, transport=transport)
+    try:
+        status, payload = _request(
+            "POST", f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 200
+        assert payload["model"] == "healthy-model"
+        assert [call.body["model"] for call in transport.calls] == ["dead-model", "healthy-model"]
+        states = server.proxy_config.breaker_states
+        assert states["nim/dead-model"].consecutive_failures == 1
+        assert states["nim"].consecutive_failures == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_provider_breaker_opens_after_all_models_fail() -> None:
+    provider = _provider(
+        "nim",
+        "free",
+        [("model-a", frozenset({"text"})), ("model-b", frozenset({"text"}))],
+    )
+    sheet = {
+        name: Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04")
+        for name in ("model-a", "model-b")
+    }
+    transport = FakeTransport(
+        [(400, {"error": {"message": "model-not-found"}}) for _ in range(6)]
+    )
+    server, base = _start_server(
+        providers=[provider], sheet=sheet, transport=transport, breaker_failure_threshold=2
+    )
+    try:
+        statuses = []
+        for _ in range(2):
+            status, _ = _request(
+                "POST", f"{base}/v1/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+            )
+            statuses.append(status)
+        assert statuses == [400, 503]
+        assert server.proxy_config.breaker_states["nim"].mode == "open"
+        assert len(transport.calls) == 2
     finally:
         server.shutdown()
         server.server_close()
