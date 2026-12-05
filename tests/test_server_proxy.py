@@ -269,8 +269,9 @@ def test_cost_gate_rejects_before_upstream() -> None:
 
 
 def test_upstream_error_passed_through() -> None:
-    # Failover retries candidates, but every candidate failing with 5xx
-    # still surfaces the upstream error to the client.
+    # Failover retries candidates, but every candidate failing surfaces a
+    # wrapped error to the client (OpenRouter-compatible metadata so the
+    # client classifier can tell upstream failure from switchboard throttle).
     transport = FakeTransport(
         [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 3
     )
@@ -282,7 +283,8 @@ def test_upstream_error_passed_through() -> None:
             {"model": "cheap-model", "messages": [{"role": "user", "content": "hello"}]},
         )
         assert status == 502
-        assert payload["error"]["message"] == "bad gateway"
+        assert payload["error"]["message"] == "Provider returned error"
+        assert "bad gateway" in payload["error"]["metadata"]["raw"]
         assert len(transport.calls) >= 1
     finally:
         server.shutdown()

@@ -28,7 +28,34 @@ def test_health_reports_configured_pool_and_caps() -> None:
             ],
             "auth_mode": "bearer",
             "spend_caps": {"ceiling_usd": 10.0, "window_s": 3600.0},
+            "breakers": {},
         }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_reports_tripped_breaker() -> None:
+    # A provider that fails repeatedly must show mode "open" in /health so
+    # uptime monitors can see which upstream is failing fast without
+    # waiting for a client-visible error.
+    transport = FakeTransport(
+        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 12
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        # Each request failovers alpha once (rules rank the cheaper bravo
+        # first); three failures trip the breaker (default threshold 3).
+        for _ in range(4):
+            status, _payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert status >= 400
+        status, payload = _request("GET", f"{base}/health")
+        assert status == 200
+        assert payload["breakers"]["alpha"] == "open"
     finally:
         server.shutdown()
         server.server_close()

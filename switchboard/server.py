@@ -474,6 +474,39 @@ def _normalize_upstream_response(payload: dict[str, Any], model_name: str) -> di
     return out
 
 
+def _wrap_for_client(
+    upstream: dict[str, Any],
+    *,
+    provider_name: str,
+    status: int,
+) -> dict[str, Any]:
+    """Wrap a terminal upstream failure in OpenRouter-compatible metadata.
+
+    When every failover candidate is exhausted the switchboard must tell
+    the client *why* it cannot serve the request.  Hermes' error classifier
+    checks for the OpenRouter ``"Provider returned error"`` message plus a
+    ``metadata`` dict containing ``raw`` / ``provider_name`` to classify the
+    failure as ``upstream_rate_limit`` (immediate model fallback) instead
+    of ``rate_limit`` (backoff-retry the same route).  Without this wrapper
+    a 429 from the switchboard is indistinguishable from a switchboard-side
+    throttle and the client burns ~60 s backing off before retrying.
+    """
+    raw_error = upstream.get("error") if isinstance(upstream, dict) else None
+    if not isinstance(raw_error, dict):
+        raw_error = {"message": str(upstream), "type": "upstream_error"}
+    return {
+        "error": {
+            "message": "Provider returned error",
+            "type": "upstream_error",
+            "code": str(status),
+            "metadata": {
+                "raw": json.dumps(raw_error, default=str),
+                "provider_name": provider_name,
+            },
+        }
+    }
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "switchboard/0.1"
     sys_version = ""
@@ -672,6 +705,13 @@ class _Handler(BaseHTTPRequestHandler):
                     "spend_caps": {
                         "ceiling_usd": self.config.ceiling_usd,
                         "window_s": self.config.window_s,
+                    },
+                    # Breaker visibility: uptime monitors and the dashboard
+                    # can see which upstreams are tripped without guessing
+                    # from latency spikes. mode "closed" = healthy,
+                    # "open" = failing fast, "half_open" = probing.
+                    "breakers": {
+                        name: state.mode for name, state in self.config.breaker_states.items()
                     },
                 },
             )
@@ -975,6 +1015,16 @@ class _Handler(BaseHTTPRequestHandler):
         # Every candidate failed or was breaker-skipped.
         if "error" not in last_upstream:
             last_upstream = _json_error(str(last_upstream), "upstream_error")
+        # Wrap the terminal error so clients (Hermes) recognise it as an
+        # upstream failure, not a switchboard-side rate limit.  The
+        # OpenRouter-compatible metadata shape lets the error classifier
+        # route this to upstream_rate_limit → immediate fallback instead
+        # of backoff-retry on the same route.
+        last_upstream = _wrap_for_client(
+            last_upstream,
+            provider_name=chosen_provider,
+            status=last_status,
+        )
         self._send_json(last_status, last_upstream)
         self._log_request(
             klass=klass,
