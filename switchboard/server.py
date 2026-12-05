@@ -1018,9 +1018,7 @@ class _Handler(BaseHTTPRequestHandler):
             # breaker; other 4xx client errors pass through untouched.
             error_value = upstream.get("error") if isinstance(upstream, dict) else None
             error_message = (
-                str(error_value.get("message", "")).lower()
-                if isinstance(error_value, dict)
-                else ""
+                str(error_value.get("message", "")).lower() if isinstance(error_value, dict) else ""
             )
             model_not_found = status == 400 and (
                 "model-not-found" in error_message or "model not found" in error_message

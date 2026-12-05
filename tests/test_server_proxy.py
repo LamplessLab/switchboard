@@ -481,7 +481,8 @@ def test_model_not_found_breaker_keeps_healthy_sibling_available() -> None:
     server, base = _start_server(providers=[provider], sheet=sheet, transport=transport)
     try:
         status, payload = _request(
-            "POST", f"{base}/v1/chat/completions",
+            "POST",
+            f"{base}/v1/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
         )
         assert status == 200
@@ -505,9 +506,7 @@ def test_provider_breaker_opens_after_all_models_fail() -> None:
         name: Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04")
         for name in ("model-a", "model-b")
     }
-    transport = FakeTransport(
-        [(400, {"error": {"message": "model-not-found"}}) for _ in range(6)]
-    )
+    transport = FakeTransport([(400, {"error": {"message": "model-not-found"}}) for _ in range(6)])
     server, base = _start_server(
         providers=[provider], sheet=sheet, transport=transport, breaker_failure_threshold=2
     )
@@ -515,7 +514,8 @@ def test_provider_breaker_opens_after_all_models_fail() -> None:
         statuses = []
         for _ in range(2):
             status, _ = _request(
-                "POST", f"{base}/v1/chat/completions",
+                "POST",
+                f"{base}/v1/chat/completions",
                 {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
             )
             statuses.append(status)
