@@ -49,6 +49,7 @@ from switchboard.cost import (
     gate,
     user_gate,
 )
+from switchboard.dashboard import collect_dashboard_data, render_dashboard_html
 from switchboard.logging import default_logger
 from switchboard.prices import Price
 from switchboard.providers import Provider
@@ -510,6 +511,29 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_html(self, status: int, body: str) -> None:
+        raw = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        if self._request_id is not None:
+            self.send_header("X-Request-ID", self._request_id)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _dashboard_data(self) -> dict[str, Any]:
+        """Collect the dashboard snapshot: routing log rows + breaker state."""
+        config = self.config
+        return collect_dashboard_data(
+            log_path=None,
+            providers=config.providers,
+            breaker_states=config.breaker_states,
+            auth_mode=_auth_mode_label(config),
+            now=config.now(),
+            failure_threshold=config.breaker_failure_threshold,
+            cooldown_s=config.breaker_cooldown_s,
+        )
+
     def _send_rate_limit(self, exc: UserSpendError) -> None:
         """Emit ``429`` with ``Retry-After`` and a ``rate_limit_error`` body.
 
@@ -638,6 +662,16 @@ class _Handler(BaseHTTPRequestHandler):
                         }
                     )
             self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
+            self._log_request(klass="text", outcome="ok")
+            return
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path == "/dashboard":
+            html = render_dashboard_html(self._dashboard_data())
+            self._send_html(HTTPStatus.OK, html)
+            self._log_request(klass="text", outcome="ok")
+            return
+        if path == "/dashboard/stats":
+            self._send_json(HTTPStatus.OK, self._dashboard_data())
             self._log_request(klass="text", outcome="ok")
             return
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
