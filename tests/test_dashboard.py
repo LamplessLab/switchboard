@@ -1,9 +1,10 @@
 """PLAN 9.1 — dashboard tests.
 
-Table-free but deterministic: injected clock, tmp_path sqlite log, no network.
-The cases assert behaviour: window counts, per-model/per-class aggregates,
-breaker labels, missing-log zeros, the HTML contract (inline CSS/JS only,
-meta refresh every 10s), auth on both routes, and no secret leakage.
+Table-free but deterministic: injected clock, tmp_path JSON-lines log,
+no network. The cases assert behaviour: window counts, per-model/per-class
+aggregates, breaker labels, missing-log zeros, malformed-line skipping,
+the HTML contract (inline CSS/JS only, meta refresh every 10s), auth on
+both routes, and no secret leakage.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 
 from switchboard.availability import BreakerState
 from switchboard.dashboard import (
+    RequestRecord,
     breaker_state_label,
     build_dashboard_data,
     collect_dashboard_data,
@@ -25,7 +27,6 @@ from switchboard.dashboard import (
     render_dashboard_html,
 )
 from switchboard.providers import Model, Provider
-from switchboard.routing_log import Entry, RoutingLog, Row
 from switchboard.server import ProxyConfig, make_server
 
 NOW = 1_700_000_000.0
@@ -42,49 +43,84 @@ PROVIDERS = [
 ]
 
 
-def _row(
+def _rec(
     ts: float,
     klass: str,
-    provider: str,
+    model: str,
     latency_ms: float,
-    cost_usd: float,
     outcome: str,
-) -> Row:
-    return Row(
-        id=1,
+    spend_usd: float = 0.0,
+) -> RequestRecord:
+    return RequestRecord(
         ts=ts,
-        request_id="req-1",
         klass=klass,
-        chosen_provider=provider,
+        model=model,
         latency_ms=latency_ms,
-        fallback_chain=(),
-        cost_usd=cost_usd,
         outcome=outcome,
-        quality=None,
+        spend_usd=spend_usd,
     )
 
 
-def _entry(ts: float, klass: str, provider: str, latency_ms: float, cost_usd: float, outcome: str):
-    return Entry(
-        request_id=f"req-{ts}",
-        klass=klass,
-        chosen_provider=provider,
-        latency_ms=latency_ms,
-        cost_usd=cost_usd,
-        outcome=outcome,
-        ts=ts,
-    )
+def _log_line(
+    ts: float,
+    klass: str,
+    model: str | None,
+    latency_ms: float,
+    outcome: str,
+    spend_usd: float = 0.0,
+    request_id: str = "req-1",
+) -> dict[str, object]:
+    return {
+        "request_id": request_id,
+        "ts": ts,
+        "klass": klass,
+        "chosen_provider": "p1" if model is not None else None,
+        "chosen_model": model,
+        "latency_ms": latency_ms,
+        "outcome": outcome,
+        "spend_usd": spend_usd,
+    }
 
 
-def _write_log(path: Path, entries: list[object]) -> None:
-    with RoutingLog(path) as log:
-        for entry in entries:
-            log.record(entry)
+def _sample_log_lines() -> list[object]:
+    return [
+        _log_line(NOW, "text", "m1", 10.0, "ok", 0.01, "req-1"),
+        _log_line(NOW - 10.0, "text", "m1", 20.0, "error", 0.02, "req-2"),
+        _log_line(NOW - 20.0, "text", None, 0.0, "denied", 0.0, "req-3"),
+        "this line is not json",
+        "{broken",
+        json.dumps(["not", "an", "object"]),
+        json.dumps({"request_id": "req-4"}),
+    ]
 
 
-def _snapshot(rows: list[Row], *, providers=None, breaker_states=None, auth_mode: str = "bearer"):
+def _sample_records() -> list[RequestRecord]:
+    return [
+        _rec(NOW, "text", "m1", 10.0, "ok", 0.01),
+        _rec(NOW - 10.0, "text", "m1", 20.0, "error", 0.02),
+        _rec(NOW - 100_000.0, "vision", "m2", 1.0, "ok", 0.03),
+        _rec(NOW - 200_000.0, "text", "m2", 5.0, "ok", 0.04),
+    ]
+
+
+def _write_log(path: Path, lines: list[object]) -> None:
+    with path.open("w", encoding="utf-8") as handle:
+        for line in lines:
+            if isinstance(line, str):
+                handle.write(line + "\n")
+            else:
+                handle.write(json.dumps(line) + "\n")
+
+
+def _snapshot(
+    records: list[RequestRecord],
+    *,
+    providers=None,
+    breaker_states=None,
+    auth_mode: str = "bearer",
+) -> dict:
     return build_dashboard_data(
-        rows,
+        records,
         providers=providers if providers is not None else PROVIDERS,
         breaker_states=breaker_states if breaker_states is not None else {},
         auth_mode=auth_mode,
@@ -92,30 +128,21 @@ def _snapshot(rows: list[Row], *, providers=None, breaker_states=None, auth_mode
     )
 
 
-def _sample_rows() -> list[Row]:
-    return [
-        _row(NOW, "text", "p1", 10.0, 0.01, "ok"),
-        _row(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
-        _row(NOW - 100_000.0, "vision", "p2", 1.0, 0.03, "ok"),
-        _row(NOW - 200_000.0, "text", "p2", 5.0, 0.04, "ok"),
-    ]
-
-
 def test_build_dashboard_data_windows_models_classes_breakers() -> None:
-    data = _snapshot(_sample_rows(), breaker_states={"p1": BreakerState("open", 3, NOW - 1.0)})
+    data = _snapshot(_sample_records(), breaker_states={"p1": BreakerState("open", 3, NOW - 1.0)})
     assert data["requests_last_1h"] == 2
     assert data["requests_last_24h"] == 2
     assert data["auth_mode"] == "bearer"
     by_model = {entry["model"]: entry for entry in data["models"]}
-    assert by_model["p1"] == {
-        "model": "p1",
+    assert by_model["m1"] == {
+        "model": "m1",
         "requests": 2,
         "avg_latency_ms": 15.0,
         "success_rate": 0.5,
     }
-    assert by_model["p2"]["requests"] == 2
-    assert by_model["p2"]["avg_latency_ms"] == pytest.approx(3.0)
-    assert by_model["p2"]["success_rate"] == 1.0
+    assert by_model["m2"]["requests"] == 2
+    assert by_model["m2"]["avg_latency_ms"] == pytest.approx(3.0)
+    assert by_model["m2"]["success_rate"] == 1.0
     by_class = {entry["class"]: entry["requests"] for entry in data["classes"]}
     assert by_class == {"default": 0, "fast": 0, "long": 0, "text": 3, "vision": 1}
     assert data["breakers"] == [{"provider": "p1", "state": "open"}]
@@ -133,44 +160,113 @@ def test_breaker_state_labels() -> None:
     )
 
 
-def test_missing_log_file_renders_zeros(tmp_path: Path) -> None:
-    data = collect_dashboard_data(
-        tmp_path / "missing.sqlite",
+def _collect(path: Path) -> dict:
+    return collect_dashboard_data(
+        path,
         providers=PROVIDERS,
         breaker_states={},
         auth_mode="bearer",
         now=NOW,
     )
+
+
+def test_missing_or_empty_log_renders_zeros(tmp_path: Path) -> None:
+    missing = _collect(tmp_path / "missing.jsonl")
+    assert missing["requests_last_1h"] == 0
+    assert missing["requests_last_24h"] == 0
+    assert missing["spend_today"] == 0.0
+    assert missing["models"] == [
+        {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0}
+    ]
+    assert missing["breakers"] == [{"provider": "p1", "state": "healthy"}]
+    assert all(entry["requests"] == 0 for entry in missing["classes"])
+
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    data = _collect(empty)
     assert data["requests_last_1h"] == 0
-    assert data["requests_last_24h"] == 0
     assert data["spend_today"] == 0.0
     assert data["models"] == [
-        {"model": "p1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0}
+        {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0}
     ]
-    assert data["breakers"] == [{"provider": "p1", "state": "healthy"}]
-    assert all(entry["requests"] == 0 for entry in data["classes"])
 
 
-def test_load_rows_reads_the_log_file(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.sqlite"
-    _write_log(path, [_entry(NOW, "text", "p1", 10.0, 0.01, "ok")])
+def test_load_rows_reads_jsonl_log(tmp_path: Path) -> None:
+    path = tmp_path / "server.log"
+    _write_log(path, _sample_log_lines())
     rows = load_rows(path)
-    assert len(rows) == 1
+    # The two routed records (one ok, one error) are kept; the denied
+    # record has no chosen_model and every malformed line is skipped.
+    assert len(rows) == 2
+    assert rows[0].model == "m1"
     assert rows[0].klass == "text"
-    assert rows[0].chosen_provider == "p1"
     assert rows[0].ts == NOW
-    assert load_rows(tmp_path / "nope.sqlite") == []
+    assert rows[0].outcome == "ok"
+    assert rows[1].model == "m1"
+    assert rows[1].outcome == "error"
+    assert rows[1].latency_ms == 20.0
+    assert rows[1].spend_usd == pytest.approx(0.02)
+    assert all(row.model for row in rows)
+    assert load_rows(tmp_path / "missing.jsonl") == []
 
 
-def test_collect_dashboard_data_reads_log_file(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.sqlite"
+def test_default_log_path_is_server_log_in_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SWITCHBOARD_LOG_FILE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    _write_log(tmp_path / "server.log", _sample_log_lines())
+    rows = load_rows(None)
+    assert len(rows) == 2
+    assert all(row.model for row in rows)
+
+
+def test_malformed_lines_are_skipped(tmp_path: Path) -> None:
+    bad_ts = {
+        "ts": "nope",
+        "klass": "text",
+        "chosen_model": "m1",
+        "latency_ms": 1.0,
+        "outcome": "ok",
+    }
+    bad_klass = {
+        "ts": NOW,
+        "klass": "nope",
+        "chosen_model": "m1",
+        "latency_ms": 1.0,
+        "outcome": "ok",
+    }
+    bad_outcome = {
+        "ts": NOW,
+        "klass": "text",
+        "chosen_model": "m1",
+        "latency_ms": 1.0,
+        "outcome": "weird",
+    }
+    path = tmp_path / "server.log"
     _write_log(
         path,
         [
-            _entry(NOW, "text", "p1", 10.0, 0.01, "ok"),
-            _entry(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
+            "not json",
+            "{broken",
+            json.dumps(["a", "b"]),
+            json.dumps({"request_id": "r"}),
+            _log_line(NOW, "text", None, 0.0, "denied", 0.0, "r-denied"),
+            bad_ts,
+            bad_klass,
+            bad_outcome,
+            _log_line(NOW, "text", "m1", 5.0, "ok", 0.01, "r-ok"),
         ],
     )
+    rows = load_rows(path)
+    assert len(rows) == 1
+    assert rows[0].model == "m1"
+    assert rows[0].outcome == "ok"
+
+
+def test_collect_dashboard_data_reads_jsonl_log(tmp_path: Path) -> None:
+    path = tmp_path / "server.log"
+    _write_log(path, _sample_log_lines())
     data = collect_dashboard_data(
         path,
         providers=PROVIDERS,
@@ -179,13 +275,18 @@ def test_collect_dashboard_data_reads_log_file(tmp_path: Path) -> None:
         now=NOW,
     )
     assert data["requests_last_1h"] == 2
+    assert data["requests_last_24h"] == 2
     assert data["auth_mode"] == "keys"
-    assert data["models"][0]["requests"] == 2
-    assert data["models"][0]["success_rate"] == pytest.approx(0.5)
+    assert data["models"] == [
+        {"model": "m1", "requests": 2, "avg_latency_ms": 15.0, "success_rate": 0.5}
+    ]
+    assert data["spend_today"] == pytest.approx(0.03)
+    by_class = {entry["class"]: entry["requests"] for entry in data["classes"]}
+    assert by_class == {"default": 0, "fast": 0, "long": 0, "text": 2, "vision": 0}
 
 
 def test_render_dashboard_html_contract() -> None:
-    data = _snapshot(_sample_rows())
+    data = _snapshot(_sample_records())
     html = render_dashboard_html(data)
     assert html.startswith("<!DOCTYPE html>")
     assert "<style>" in html and "</style>" in html
@@ -193,8 +294,8 @@ def test_render_dashboard_html_contract() -> None:
     assert '<meta http-equiv="refresh" content="10">' in html
     assert "Requests last 1h: 2" in html
     assert "Requests last 24h: 2" in html
-    assert "<td>p1</td><td>2</td><td>15.0</td><td>50%</td>" in html
-    assert "<td>p2</td><td>2</td><td>3.0</td><td>100%</td>" in html
+    assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html
+    assert "<td>m2</td><td>2</td><td>3.0</td><td>100%</td>" in html
     assert "<td>text</td><td>3</td>" in html
     assert "<td>vision</td><td>1</td>" in html
     assert "Spend today: 0.0300 USD" in html
@@ -206,15 +307,17 @@ def test_render_dashboard_html_contract() -> None:
 
 
 def test_render_dashboard_html_shows_breaker_state() -> None:
-    data = _snapshot(_sample_rows(), breaker_states={"p1": BreakerState("open", 3, NOW - 1.0)})
+    data = _snapshot(_sample_records(), breaker_states={"p1": BreakerState("open", 3, NOW - 1.0)})
     html = render_dashboard_html(data)
     assert "<td>p1</td><td>open</td>" in html
 
 
-def test_dashboard_data_has_no_secrets() -> None:
-    data = _snapshot(_sample_rows())
+def test_dashboard_data_has_no_secrets(tmp_path: Path) -> None:
+    path = tmp_path / "server.log"
+    _write_log(path, _sample_log_lines())
+    data = _collect(path)
     blob = json.dumps(data)
-    for forbidden in (TOKEN, "req-1", "Bearer "):
+    for forbidden in (TOKEN, "req-1", "req-2", "req-3", "Bearer "):
         assert forbidden not in blob
 
 
@@ -268,15 +371,9 @@ def test_dashboard_routes_require_auth() -> None:
 def test_dashboard_html_and_stats_match_log_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    log_path = tmp_path / "ledger.sqlite"
-    _write_log(
-        log_path,
-        [
-            _entry(NOW, "text", "p1", 10.0, 0.01, "ok"),
-            _entry(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
-        ],
-    )
-    monkeypatch.setenv("SWITCHBOARD_ROUTING_LOG", str(log_path))
+    log_path = tmp_path / "server.log"
+    _write_log(log_path, _sample_log_lines())
+    monkeypatch.setenv("SWITCHBOARD_LOG_FILE", str(log_path))
     server, url = _start(_make_config())
     try:
         status, headers, html_body = _get(f"{url}/dashboard", auth=TOKEN)
@@ -284,7 +381,7 @@ def test_dashboard_html_and_stats_match_log_data(
         assert "text/html" in headers.get("content-type", "")
         assert "Requests last 1h: 2" in html_body
         assert "Spend today: 0.0300 USD" in html_body
-        assert "<td>p1</td><td>2</td><td>15.0</td><td>50%</td>" in html_body
+        assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html_body
         assert 'http-equiv="refresh"' in html_body
         assert 'content="10"' in html_body
         assert "<link" not in html_body and "src=" not in html_body
@@ -310,8 +407,8 @@ def test_dashboard_html_and_stats_match_log_data(
 def test_dashboard_missing_log_renders_zeros_over_http(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("SWITCHBOARD_ROUTING_LOG", raising=False)
-    monkeypatch.setattr("switchboard.dashboard.DEFAULT_LOG_PATH", tmp_path / "nope.sqlite")
+    monkeypatch.delenv("SWITCHBOARD_LOG_FILE", raising=False)
+    monkeypatch.setattr("switchboard.dashboard.DEFAULT_LOG_PATH", tmp_path / "nope.jsonl")
     server, url = _start(_make_config())
     try:
         status, _, body = _get(f"{url}/dashboard/stats", auth=TOKEN)
