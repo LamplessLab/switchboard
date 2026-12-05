@@ -1,0 +1,261 @@
+# Configuration reference
+
+`lampd serve` reads one YAML file and validates all of it before the listener
+opens. This page is the complete reference for that file. Every key below is
+enforced by `switchboard/config.py` and `switchboard/providers.py`; unknown
+keys are boot errors, never silent no-ops.
+
+    lampd serve --config switchboard.yaml
+
+`--config` defaults to `switchboard.yaml` in the current directory. The sample
+at the repo root is a working starting point; the three
+[quickstarts](#quickstarts) are smaller, provider-specific versions.
+
+## Fail-closed rules
+
+Booting fails with a message naming the problem when:
+
+- the file is missing, unreadable, not valid YAML, or not a mapping;
+- an unknown top-level, provider, model, or auth key is present;
+- `providers` is missing, not a list, or empty;
+- two providers share a `name`;
+- `auth.mode` is not `single` or `keys`, or the mode's requirement is unmet;
+- `spend_caps` is missing either cap, or a cap is not a positive finite number;
+- a `${NAME}` reference resolves to an unset or empty environment variable.
+
+There is no partial load: either the whole pool is valid or the process exits.
+
+## Complete example
+
+The block below is a complete, loadable configuration. Keys come from the
+environment through `${NAME}` references; none of these values is committed.
+
+```yaml
+providers:
+  - name: deepseek
+    kind: remote
+    base_url: https://api.deepseek.com/v1
+    cost_tier: cheap
+    api_key: ${DEEPSEEK_API_KEY}
+    models:
+      - name: deepseek-v4-flash
+        capabilities: [text, fast]
+      - name: deepseek-v4-vision
+        capabilities: [text, vision, long]
+
+  - name: openai
+    kind: remote
+    base_url: https://api.openai.com/v1
+    cost_tier: mid
+    api_key: ${OPENAI_API_KEY}
+    models:
+      - name: gpt-5-mini
+        capabilities: [text, fast]
+      - name: gpt-5
+        capabilities: [text, vision, long]
+
+  - name: ollama
+    kind: local
+    base_url: http://localhost:11434/v1
+    cost_tier: free
+    models:
+      - name: qwen3:8b
+        capabilities: [text, fast, default]
+
+auth:
+  mode: single
+  keys_file: null
+
+spend_caps:
+  ceiling_usd: 5.0
+  window_s: 3600
+```
+
+The example references `DEEPSEEK_API_KEY` and `OPENAI_API_KEY`, so both must be
+exported before it can boot. Remove a provider (or drop its `api_key`) if you
+do not have its key.
+
+## Top-level keys
+
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `providers` | list | yes | The upstream pool. Must contain at least one provider. |
+| `auth` | mapping | yes | Client authentication. See [`auth`](#auth). |
+| `spend_caps` | mapping | yes | Shared spend ceiling and window. See [`spend_caps`](#spend_caps). |
+
+Any other top-level key is rejected as `unknown top-level field(s)`.
+
+## `providers`
+
+Each list entry describes one OpenAI-compatible upstream. Provider order does
+not decide routing; capability fit, cost tier, and availability do.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | Unique operator-facing name. Also shown in `/health` and `/v1/models` `owned_by`. |
+| `kind` | string | yes | `local` or `remote`. Metadata only; it is echoed by `/health` and does not change routing. |
+| `base_url` | string | yes | OpenAI-compatible base URL. The proxy appends `/chat/completions`. |
+| `models` | list | yes | Non-empty list of models this upstream serves. See [`models`](#models). |
+| `cost_tier` | string | yes | Routing tier: `free`, `cheap`, `mid`, or `premium` (cheapest first). |
+| `key_env` | string or null | no | Name of an environment variable holding this upstream's key. The value itself never enters the config. |
+| `api_key` | string or null | no | Inline key, usually a `${NAME}` reference. Resolved at load time. |
+
+Rules the loader enforces:
+
+- `name` must be non-empty and unique across the pool.
+- `kind` must be exactly `local` or `remote`; an arbitrary label is rejected.
+- `base_url` must be non-empty. A trailing slash is fine.
+- `cost_tier` must be one of the four tiers. Routing ranks cheaper tiers first,
+  so this value is a policy input, not billing truth.
+- `key_env` names a variable; it is not a key. `api_key: ${NAME}` and
+  `key_env: NAME` are alternate ways to point at the same exported key. Use
+  `api_key: ${NAME}` when you want the key resolved once at boot.
+- A provider with neither field is keyless. That is intended for local servers
+  such as Ollama; a remote upstream that needs a key will answer `401` and the
+  proxy passes that upstream error through.
+
+### `models`
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | The exact model id sent to the upstream. |
+| `capabilities` | list | no | Capability classes this model can serve. Defaults to `[default]`. Must be non-empty. |
+
+`capabilities` drives capability routing. A model is eligible for a request only
+when its set is a **superset** of the requested class, so a vision model can
+also serve a text request (it usually loses on tier). Values are a closed
+vocabulary — a typo is a boot error, not a silently ignored entry.
+
+| Class | Typical request |
+| --- | --- |
+| `text` | Plain chat/completions traffic. |
+| `vision` | A message content part of type `image_url`. |
+| `long` | Long-context work, selected explicitly. |
+| `fast` | Latency-sensitive background work, selected explicitly. |
+| `default` | General fallback class. |
+
+How a request picks a class:
+
+- `x_switchboard_class: <class>` on the request body selects that class
+  explicitly (and is validated against the closed vocabulary).
+- Otherwise, any `image_url` content part makes it a `vision` request.
+- Otherwise it is a `text` request.
+
+Set `"model": "auto"` (or omit `model`) to let routing choose. Set an exact
+model name to pin that model; if the model exists but does not satisfy the
+requested class, the proxy fails closed with `400` instead of serving it.
+
+## `auth`
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `mode` | string | yes | `single` or `keys`. |
+| `keys_file` | string or null | no | Path to the per-user key store used by `keys` mode. |
+
+`single` (the usual choice for self-hosting) requires one shared bearer token in
+`SWITCHBOARD_AUTH_TOKEN`:
+
+    export SWITCHBOARD_AUTH_TOKEN="<your-token>"
+
+Every `/v1` route then requires `Authorization: Bearer <token>`. `GET /health`
+is deliberately public and answers before auth. A missing or empty token makes
+boot fail rather than opening an unauthenticated listener.
+
+`keys` keeps one hashed key per user in a sqlite store. `keys_file` may be set
+here; if it is null the loader falls back to `SWITCHBOARD_KEYS_FILE`. The
+parent directory must already exist. Keys are minted programmatically with
+`switchboard.auth.KeyStore.issue()` and stored only as SHA-256 hashes; there is
+no CLI subcommand for issuing one yet. Revoke with `KeyStore.revoke(key_id)`.
+
+## `spend_caps`
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `ceiling_usd` | number | yes | Maximum projected spend in USD per window. |
+| `window_s` | number | yes | Rolling window length in seconds. |
+
+Both must be positive finite numbers. The proxy estimates the cost of a request
+before any upstream call and returns `429` with
+`code: "spend_ceiling_exceeded"` when the projection would cross the ceiling.
+The ledger is in memory and per process: a restart resets it, and multiple
+workers do not share it. This block is authoritative; the
+`SWITCHBOARD_SPEND_CEILING_USD` and `SWITCHBOARD_SPEND_WINDOW_S` variables in
+the container environment are passed by `docker-compose.yml` but are not read
+by the loader.
+
+## Environment substitution
+
+Any string value may contain one or more `${NAME}` references. Substitution is
+recursive and happens before validation:
+
+```yaml
+api_key: ${DEEPSEEK_API_KEY}
+base_url: ${MY_PROXY_BASE_URL}
+```
+
+- A referenced variable must be set and non-empty; otherwise boot fails with
+  `config references ${NAME} but env var 'NAME' is unset or empty`.
+- Substitution applies to every string, including URLs and model names, so a
+  `${...}` inside an ordinary value is resolved too.
+- `key_env` normally holds a literal variable name and needs no substitution.
+
+Secrets belong in the environment or an untracked local file, never in the
+committed YAML. `data/` is gitignored; keys are never logged and never returned
+by `/health`.
+
+## Routing and cost summary
+
+1. The request's requirements become exactly one capability class.
+2. Models whose `capabilities` are a superset of that class are ranked by
+   `cost_tier`, then provider name, then model name.
+3. Availability routing picks among the ranked models (health floor, cooldown,
+   seeded exploration). No survivor is a fail-closed `503`, not a random pick.
+4. The projected cost is checked against `spend_caps` before the upstream call.
+5. The chosen upstream is called with `stream: false`; the response is returned
+   in OpenAI shape.
+
+Model pricing comes from `switchboard/prices.yaml`. A model name not in the
+sheet is not free: it resolves to an estimated tier (vendor prefixes and date
+suffixes are normalized away). Add a row to price it exactly.
+
+## Machine-readable index
+
+The two blocks below are the documentation contract consumed by
+`tests/test_docs_contract.py`. They must stay identical to the loader schema;
+if you add a key in code, add it here and in the tables above.
+
+```config-keys
+providers
+providers[].name
+providers[].kind
+providers[].base_url
+providers[].models
+providers[].cost_tier
+providers[].key_env
+providers[].api_key
+providers[].models[].name
+providers[].models[].capabilities
+auth
+auth.mode
+auth.keys_file
+spend_caps
+spend_caps.ceiling_usd
+spend_caps.window_s
+```
+
+```config-values
+kinds: local remote
+tiers: free cheap mid premium
+capabilities: text vision long fast default
+auth_modes: single keys
+```
+
+## Quickstarts
+
+- [Ollama (fully local)](QUICKSTART_OLLAMA.md)
+- [SiliconFlow](QUICKSTART_SILICONFLOW.md)
+- [OpenAI](QUICKSTART_OPENAI.md)
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for every boot and runtime error
+message, and [INSTALL.md](INSTALL.md) for installation and the cold-start smoke
+test.
