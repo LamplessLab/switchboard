@@ -89,7 +89,7 @@ def test_serve_cli_prints_validation_error_and_exits_nonzero(
         ("empty providers", "providers must not be empty"),
         ("missing providers", "providers must be a list"),
         ("missing auth", "auth must be"),
-        ("unsupported auth", "only single-token auth is supported"),
+        ("unsupported auth", r"auth\.mode must be one of"),
         ("missing token", "SWITCHBOARD_AUTH_TOKEN must be set"),
         ("missing spend caps", "spend_caps must define"),
         ("invalid ceiling", "spend_caps.ceiling_usd must be"),
@@ -107,7 +107,7 @@ def test_invalid_config_fails_closed(tmp_path: Path, change: str, error: str) ->
     elif change == "missing auth":
         del config["auth"]
     elif change == "unsupported auth":
-        config["auth"] = {"mode": "keys"}
+        config["auth"] = {"mode": "multi"}
     elif change == "missing token":
         env = {}
     elif change == "missing spend caps":

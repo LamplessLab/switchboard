@@ -56,9 +56,21 @@ def test_unknown_top_level_field_rejected(tmp_path: Path) -> None:
         _load(tmp_path, {**VALID, "typo": True})
 
 
-@pytest.mark.parametrize("mode", ["keys", "none", "multi"])
-def test_auth_mode_rejected_unless_single(tmp_path: Path, mode: str) -> None:
-    with pytest.raises(ValidationError, match="only single-token auth is supported"):
+def test_auth_keys_mode_loads_with_usable_file(tmp_path: Path) -> None:
+    key_path = tmp_path / "keys.sqlite"
+    config = {
+        **VALID,
+        "auth": {"mode": "keys", "keys_file": str(key_path)},
+    }
+    loaded = _load(tmp_path, config, env={})
+
+    assert loaded.auth_mode == "keys"
+    assert loaded.keys_file == str(key_path)
+
+
+@pytest.mark.parametrize("mode", ["none", "multi"])
+def test_auth_mode_rejected_unless_single_or_keys(tmp_path: Path, mode: str) -> None:
+    with pytest.raises(ValidationError):
         _load(tmp_path, {**VALID, "auth": {"mode": mode}})
 
 

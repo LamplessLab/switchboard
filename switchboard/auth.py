@@ -133,12 +133,20 @@ class KeyStore:
     One connection per instance, opened on the file at ``path`` (use
     ``":memory:"`` for a throwaway store). The schema is created on open,
     idempotently, so two instances over one file are safe.
+
+    The connection is opened with ``check_same_thread=False`` because the HTTP
+    server resolves presented keys from handler threads while the store may be
+    constructed on the boot thread (or injected by a test on the test thread).
+    This is a single-process hub with serialized HTTP writes, so the connection
+    is never used concurrently; the relaxation only lifts sqlite's
+    thread-affinity guard, not the serialization requirement. All SQL stays
+    parameterized.
     """
 
     def __init__(self, path: str | Path, *, clock: Clock | None = None) -> None:
         self._path = str(path)
         self._clock: Clock | None = clock
-        self._conn = sqlite3.connect(self._path)
+        self._conn = sqlite3.connect(self._path, check_same_thread=False)
         self._conn.execute(_SCHEMA)
         self._conn.commit()
 
