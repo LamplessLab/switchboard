@@ -404,6 +404,10 @@ def _provider_by_name(providers: Sequence[Provider], name: str) -> Provider:
 def _http_transport(
     url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
 ) -> tuple[int, dict[str, Any]]:
+    # Upstream compat: stream_options is only valid with stream:true
+    # (e.g. SiliconFlow 400s without it). Strip on non-stream requests.
+    if not body.get("stream"):
+        body.pop("stream_options", None)
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
