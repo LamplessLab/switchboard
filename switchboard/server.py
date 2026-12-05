@@ -15,6 +15,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -39,6 +40,7 @@ from switchboard.availability import (
     breaker_transition,
     choose,
 )
+from switchboard.canary import CanaryMonitor
 from switchboard.cost import (
     UserSpendError,
     Window,
@@ -102,6 +104,8 @@ class ProxyConfig:
     # authenticated user for the request being served; set by the auth layer
     # before the handler runs, never logged
     current_user: str | None = field(default=None, repr=False, compare=False)
+    canary: Mapping[str, Any] = field(default_factory=dict)
+    canary_monitor: CanaryMonitor | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.rng is None:
@@ -110,6 +114,11 @@ class ProxyConfig:
             self.timeout_budgets = {
                 name: self.timeout_s for name in ("text", "vision", "long", "fast", "default")
             }
+        if self.canary.get("enabled") and self.canary_monitor is None:
+            self.canary_monitor = CanaryMonitor(
+                p95_ms=float(self.canary["p95_ms"]),
+                success_min=float(self.canary["success_min"]),
+            )
 
 
 def _json_error(message: str, type_: str, code: str | None = None) -> dict[str, Any]:
@@ -676,6 +685,20 @@ class _Handler(BaseHTTPRequestHandler):
             self._log_request(klass=klass, outcome="error")
             return
 
+        canary_cfg = self.config.canary
+        monitor = self.config.canary_monitor
+        target = canary_cfg.get("target_provider")
+        if canary_cfg.get("enabled") and target and monitor is not None and not monitor.degraded:
+            matching = [
+                c
+                for c in _candidates_for_class(self.config.providers, klass)
+                if c.provider == target
+            ]
+            requested_model = _resolve_model_name(payload)
+            if requested_model is not None:
+                matching = [c for c in matching if c.model.name == requested_model]
+            if matching:
+                candidate = matching[0]
         model_name = candidate.model.name
         chosen_provider = candidate.provider
         chosen_model = model_name
@@ -730,9 +753,19 @@ class _Handler(BaseHTTPRequestHandler):
         # non-streaming only
         forward["stream"] = False
 
+        started = time.perf_counter()
         try:
             status, upstream = self.transport(url, headers, forward, float(timeout))
         except Exception as exc:
+            if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
+                monitor.add(
+                    {
+                        "ts": self.config.now(),
+                        "latency_ms": (time.perf_counter() - started) * 1000,
+                        "outcome": "error",
+                    },
+                    now=self.config.now(),
+                )
             self.config.breaker_states[chosen_provider] = breaker_transition(
                 self.config.breaker_states.get(chosen_provider, BreakerState()),
                 now=self.config.now(),
@@ -752,6 +785,16 @@ class _Handler(BaseHTTPRequestHandler):
                 spend_usd=projected,
             )
             return
+
+        if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
+            monitor.add(
+                {
+                    "ts": self.config.now(),
+                    "latency_ms": (time.perf_counter() - started) * 1000,
+                    "outcome": "ok" if status < 400 else "error",
+                },
+                now=self.config.now(),
+            )
 
         self.config.breaker_states[chosen_provider] = breaker_transition(
             self.config.breaker_states.get(chosen_provider, BreakerState()),
