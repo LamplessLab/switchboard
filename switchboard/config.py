@@ -9,12 +9,14 @@ from pathlib import Path
 
 import yaml
 
+from switchboard.auth import AuthKeyError, validate_auth
 from switchboard.cost import CostError
 from switchboard.prices import DEFAULT_SHEET, load_sheet
 from switchboard.providers import ValidationError, parse_providers, substitute_env
 from switchboard.server import ProxyConfig
 
 _TOP_LEVEL_FIELDS = {"providers", "auth", "spend_caps"}
+_AUTH_FIELDS = {"mode", "keys_file"}
 
 
 def _positive_number(value: object, label: str) -> float:
@@ -61,12 +63,22 @@ def load_config(
         raise ValidationError("providers must not be empty")
 
     auth = raw.get("auth")
-    if not isinstance(auth, dict) or set(auth) != {"mode"} or auth.get("mode") != "single":
-        raise ValidationError("auth must be {mode: single}; only single-token auth is supported")
-    if not environment.get("SWITCHBOARD_AUTH_TOKEN", "").strip():
-        raise ValidationError(
-            "SWITCHBOARD_AUTH_TOKEN must be set for auth.mode=single (one bearer token)"
+    if not isinstance(auth, dict):
+        raise ValidationError("auth must be a mapping with a 'mode' field")
+    unknown_auth = sorted(set(auth) - _AUTH_FIELDS)
+    if unknown_auth:
+        raise ValidationError(f"auth: unknown field(s) {unknown_auth}")
+    keys_file = auth.get("keys_file")
+    if keys_file is not None and (not isinstance(keys_file, str) or not keys_file.strip()):
+        raise ValidationError("auth.keys_file must be a non-empty path string or null")
+    try:
+        mode = validate_auth(
+            {"mode": auth.get("mode")},
+            environment,
+            keys_file=keys_file,
         )
+    except AuthKeyError as exc:
+        raise ValidationError(str(exc)) from exc
 
     caps = raw.get("spend_caps")
     if not isinstance(caps, dict) or set(caps) != {"ceiling_usd", "window_s"}:
@@ -82,5 +94,9 @@ def load_config(
         sheet=sheet,
         ceiling_usd=ceiling,
         window_s=window,
-        env={"SWITCHBOARD_AUTH_TOKEN": environment["SWITCHBOARD_AUTH_TOKEN"]},
+        env={"SWITCHBOARD_AUTH_TOKEN": environment["SWITCHBOARD_AUTH_TOKEN"]}
+        if mode == "single"
+        else {},
+        auth_mode=mode,
+        keys_file=keys_file,
     )

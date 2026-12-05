@@ -24,6 +24,13 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import urlsplit, urlunsplit
 
+from switchboard.auth import (
+    AUTH_MODE_KEYS,
+    AUTH_MODE_SINGLE,
+    AuthKeyError,
+    KeyStore,
+    load_store,
+)
 from switchboard.availability import DEFAULT_EPSILON, DEFAULT_HEALTH_FLOOR, Member, choose
 from switchboard.cost import Window, estimate_tokens, expected_cost, gate
 from switchboard.prices import Price
@@ -58,6 +65,17 @@ class ProxyConfig:
     epsilon: float = DEFAULT_EPSILON
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
     ledger: list[dict[str, object]] = field(default_factory=list)
+    # PLAN 5.1: "single" (shared bearer token, default) or "keys" (per-user
+    # store). Fail closed: anything else resolves to no authenticated user.
+    auth_mode: str = AUTH_MODE_SINGLE
+    # path to the per-user key store; only meaningful when auth_mode == "keys"
+    keys_file: str | None = None
+    # injected key store (tests); when None in keys mode the server opens
+    # keys_file lazily on first use, so a missing file is a 401, not a crash
+    key_store: KeyStore | None = field(default=None, repr=False, compare=False)
+    # authenticated user for the request being served; set by the auth layer
+    # before the handler runs, never logged
+    current_user: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.rng is None:
@@ -109,6 +127,13 @@ def _token_matches(presented: str, expected: str) -> bool:
     if not expected:
         return False
     return hmac.compare_digest(presented, expected)
+
+
+def _auth_mode_label(config: ProxyConfig) -> str:
+    """The /health auth label. Never discloses key material or key counts."""
+    if config.auth_mode == AUTH_MODE_KEYS:
+        return "keys"
+    return "bearer" if _expected_token(config.env) else "disabled"
 
 
 def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
@@ -339,14 +364,52 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _authorized(self) -> bool:
-        """Constant-time bearer-token check; fail-closed when unset.
+    def _store(self) -> KeyStore | None:
+        """The per-user key store for keys mode, opened lazily. None = unusable.
 
-        On failure emits an OpenAI-style 401 and returns ``False``. The token
-        value never appears in the response body or logs.
+        An injected store wins (tests). Otherwise ``keys_file`` is opened on
+        first use; any failure yields ``None`` so the request fails closed
+        with a 401 instead of raising or reaching an upstream.
         """
-        expected = _expected_token(self.config.env)
+        config = self.config
+        if config.key_store is not None:
+            return config.key_store
+        if not config.keys_file:
+            return None
+        try:
+            store = load_store(config.keys_file)
+        except AuthKeyError:
+            return None
+        config.key_store = store
+        return store
+
+    def _authorized(self) -> bool:
+        """Authenticate the request; fail closed with a 401 on any doubt.
+
+        ``single`` mode keeps the historical constant-time bearer check.
+        ``keys`` mode resolves the presented key to a user id through the
+        store; unknown, revoked, or absent keys are a 401. The presented
+        secret never appears in the response body or in a log line, and no
+        upstream call is made unless this returns ``True``.
+        """
         presented = _extract_bearer(self.headers.get("Authorization"))
+        if self.config.auth_mode == AUTH_MODE_KEYS:
+            store = self._store()
+            user = None if store is None or presented is None else store.resolve(presented)
+            if user is None:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    _json_error(
+                        "missing or invalid API key",
+                        "invalid_request_error",
+                        code="invalid_api_key",
+                    ),
+                )
+                return False
+            self.config.current_user = user
+            return True
+
+        expected = _expected_token(self.config.env)
         if presented is None or not _token_matches(presented, expected):
             self._send_json(
                 HTTPStatus.UNAUTHORIZED,
@@ -385,7 +448,7 @@ class _Handler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "upstreams": upstreams,
-                    "auth_mode": "bearer" if _expected_token(self.config.env) else "disabled",
+                    "auth_mode": _auth_mode_label(self.config),
                     "spend_caps": {
                         "ceiling_usd": self.config.ceiling_usd,
                         "window_s": self.config.window_s,
