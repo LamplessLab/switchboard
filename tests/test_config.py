@@ -51,6 +51,30 @@ def test_happy_load(tmp_path: Path) -> None:
     assert config.env == AUTH_ENV
 
 
+def test_class_timeout_budgets_and_breaker_config_load(tmp_path: Path) -> None:
+    configured = {
+        **VALID,
+        "timeouts": {"text": 4, "vision": 8, "long": 20, "fast": 2, "default": 5},
+        "circuit_breaker": {"failure_threshold": 4, "cooldown_s": 45},
+    }
+    loaded = _load(tmp_path, configured)
+    assert loaded.timeout_budgets == {
+        "text": 4.0,
+        "vision": 8.0,
+        "long": 20.0,
+        "fast": 2.0,
+        "default": 5.0,
+    }
+    assert loaded.breaker_failure_threshold == 4
+    assert loaded.breaker_cooldown_s == 45.0
+
+
+def test_missing_class_timeout_is_rejected(tmp_path: Path) -> None:
+    config = {**VALID, "timeouts": {"text": 4}}
+    with pytest.raises(ValidationError, match="timeouts must define"):
+        _load(tmp_path, config)
+
+
 def test_unknown_top_level_field_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="unknown top-level field"):
         _load(tmp_path, {**VALID, "typo": True})

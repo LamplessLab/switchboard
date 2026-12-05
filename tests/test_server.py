@@ -51,6 +51,7 @@ class Call:
     url: str
     headers: dict[str, str]
     body: dict[str, Any]
+    timeout: float
 
 
 class FakeTransport:
@@ -61,7 +62,7 @@ class FakeTransport:
     def __call__(
         self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
     ) -> tuple[int, dict[str, Any]]:
-        self.calls.append(Call(url=url, headers=dict(headers), body=dict(body)))
+        self.calls.append(Call(url=url, headers=dict(headers), body=dict(body), timeout=timeout))
         if not self.responses:
             raise AssertionError("unexpected upstream call")
         return self.responses.pop(0)
@@ -195,6 +196,47 @@ def test_valid_token_allowed_on_chat_completions() -> None:
         )
         assert status == 200
         assert payload["choices"][0]["message"]["content"] == "hi"
+        assert len(transport.calls) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("klass, budget", [("text", 4.0), ("fast", 2.0)])
+def test_capability_class_timeout_budget_is_forwarded(klass: str, budget: float) -> None:
+    transport = FakeTransport([(200, {"choices": []})])
+    server, base = _start_server(None, transport)
+    server.proxy_config.timeout_budgets = {"text": 4.0, "fast": 2.0}
+    try:
+        body: dict[str, Any] = {
+            "model": "cheap-model",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+        if klass != "text":
+            body["x_switchboard_class"] = klass
+        status, _ = _request("POST", f"{base}/v1/chat/completions", body, auth="Bearer " + TOKEN)
+        assert status == 200
+        assert len(transport.calls) == 1
+        assert transport.calls[0].timeout == budget
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_open_provider_breaker_fails_closed() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    server.proxy_config.breaker_failure_threshold = 1
+    try:
+        for attempt, expected_status in enumerate((502, 503)):
+            status, _ = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "cheap-model", "messages": [{"role": "user", "content": "hi"}]},
+                auth="Bearer " + TOKEN,
+            )
+            assert status == expected_status, attempt
+        # First attempt failed; the open breaker rejects the second before transport.
         assert len(transport.calls) == 1
     finally:
         server.shutdown()

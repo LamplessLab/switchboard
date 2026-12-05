@@ -15,8 +15,9 @@ from switchboard.prices import DEFAULT_SHEET, load_sheet
 from switchboard.providers import ValidationError, parse_providers, substitute_env
 from switchboard.server import ProxyConfig
 
-_TOP_LEVEL_FIELDS = {"providers", "auth", "spend_caps"}
+_TOP_LEVEL_FIELDS = {"providers", "auth", "spend_caps", "timeouts", "circuit_breaker"}
 _AUTH_FIELDS = {"mode", "keys_file"}
+_CLASSES = {"text", "vision", "long", "fast", "default"}
 
 
 def _positive_number(value: object, label: str) -> float:
@@ -85,6 +86,19 @@ def load_config(
         raise ValidationError("spend_caps must define ceiling_usd and window_s")
     ceiling = _positive_number(caps["ceiling_usd"], "spend_caps.ceiling_usd")
     window = _positive_number(caps["window_s"], "spend_caps.window_s")
+    timeouts = raw.get("timeouts", {name: 30.0 for name in _CLASSES})
+    if not isinstance(timeouts, dict) or set(timeouts) != _CLASSES:
+        raise ValidationError("timeouts must define a positive budget for every capability class")
+    timeout_budgets = {
+        name: _positive_number(timeouts[name], f"timeouts.{name}") for name in _CLASSES
+    }
+    breaker = raw.get("circuit_breaker", {"failure_threshold": 3, "cooldown_s": 30.0})
+    if not isinstance(breaker, dict) or set(breaker) != {"failure_threshold", "cooldown_s"}:
+        raise ValidationError("circuit_breaker must define failure_threshold and cooldown_s")
+    threshold = breaker["failure_threshold"]
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
+        raise ValidationError("circuit_breaker.failure_threshold must be a positive integer")
+    cooldown = _positive_number(breaker["cooldown_s"], "circuit_breaker.cooldown_s")
     try:
         sheet = load_sheet(Path(sheet_path))
     except (OSError, CostError, ValueError) as exc:
@@ -99,4 +113,7 @@ def load_config(
         else {},
         auth_mode=mode,
         keys_file=keys_file,
+        timeout_budgets=timeout_budgets,
+        breaker_failure_threshold=threshold,
+        breaker_cooldown_s=cooldown,
     )

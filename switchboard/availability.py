@@ -134,6 +134,43 @@ class AvailabilityError(ValueError):
 
 
 @dataclass(frozen=True)
+class BreakerState:
+    """Provider circuit state. ``opened_at`` anchors the cooldown."""
+
+    mode: str = "closed"
+    consecutive_failures: int = 0
+    opened_at: float | None = None
+    probe_in_flight: bool = False
+
+
+def breaker_transition(
+    state: BreakerState,
+    *,
+    now: float,
+    success: bool | None = None,
+    failure_threshold: int = 3,
+    cooldown_s: float = 30.0,
+) -> BreakerState:
+    """Purely calculate breaker availability and outcome transitions."""
+    if failure_threshold < 1 or cooldown_s <= 0:
+        raise AvailabilityError("breaker threshold and cooldown must be positive")
+    if state.mode not in {"closed", "open", "half-open"}:
+        raise AvailabilityError(f"unknown breaker mode {state.mode!r}")
+    if state.mode == "open":
+        if state.opened_at is None or now < state.opened_at + cooldown_s:
+            return state
+        state = BreakerState("half-open", state.consecutive_failures, state.opened_at)
+    if success is None:
+        return state
+    if success:
+        return BreakerState()
+    failures = state.consecutive_failures + 1
+    if state.mode == "half-open" or failures >= failure_threshold:
+        return BreakerState("open", failures, now)
+    return BreakerState("closed", failures)
+
+
+@dataclass(frozen=True)
 class Decision:
     """The outcome of one availability choice.
 
