@@ -1208,6 +1208,7 @@ class _Handler(BaseHTTPRequestHandler):
                     chosen_model=chosen_model,
                     spend_usd=projected,
                     tokens_in=tokens_in,
+                    stream=True,
                 )
                 return
             if not isinstance(upstream, dict):
