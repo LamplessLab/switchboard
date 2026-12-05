@@ -303,14 +303,27 @@ def test_render_dashboard_html_contract() -> None:
     assert '<span class="k">text</span><span class="v">3</span>' in html
     assert '<span class="k">vision</span><span class="v">1</span>' in html
     assert 'id="spend-today">0.0300 USD<' in html
-    assert 'id="auth-mode">bearer<' in html
+    # Auth mode is rendered client-side as "AUTH <mode>" and also rides the
+    # embedded JSON blob (data.auth_mode).
+    assert 'id="auth-mode">AUTH bearer<' in html
+    assert '"auth_mode": "bearer"' in html
     # Hourly time series drives the line chart and sparklines.
     assert '"series_24h"' in html
     assert len(data["series_24h"]) == 24
+    # The embedded blob is the single source of truth for the client-side charts.
+    embedded = json.loads(html.split("const DASHBOARD_DATA = ", 1)[1].split(";", 1)[0])
+    assert embedded == data
+    assert len(embedded["series_24h"]) == 24
+    assert {entry["model"] for entry in embedded["models"]} == {"m1", "m2"}
+    assert embedded["breakers"] == [{"provider": "p1", "state": "healthy"}]
+    assert embedded["auth_mode"] == "bearer"
     assert "<link" not in html
     assert "src=" not in html
     assert "href=" not in html
-    assert "http://" not in html
+    # The only http:// reference is the SVG XML namespace, not an external asset.
+    http_refs = html.split("http://")[1:]
+    assert http_refs
+    assert all(seg.startswith("www.w3.org/2000/svg") for seg in http_refs)
 
 
 def test_render_dashboard_html_shows_breaker_state() -> None:
@@ -393,7 +406,9 @@ def test_dashboard_html_and_stats_match_log_data(
         # Client-side chart containers present; rows are drawn from the JSON blob.
         assert 'id="line-chart"' in html_body
         assert 'id="donut"' in html_body
-        assert "m1" in html_body and "m2" in html_body
+        # The sample log only routed m1, so m1 is the sole model in the blob.
+        assert "m1" in html_body
+        assert "m2" not in html_body
         assert 'http-equiv="refresh"' in html_body
         assert 'content="10"' in html_body
         assert "<link" not in html_body and "src=" not in html_body
@@ -408,7 +423,14 @@ def test_dashboard_html_and_stats_match_log_data(
         assert data["models"][0]["success_rate"] == pytest.approx(0.5)
         assert data["spend_today"] == pytest.approx(0.03)
         assert "req-" not in body
+        # The HTML embeds exactly the stats payload as the chart data blob.
         assert f"const DASHBOARD_DATA = {json.dumps(data)};" in html_body
+        embedded = json.loads(
+            html_body.split("const DASHBOARD_DATA = ", 1)[1].split(";", 1)[0]
+        )
+        assert embedded == data
+        assert len(embedded["series_24h"]) == 24
+        assert embedded["breakers"] == [{"provider": "p1", "state": "healthy"}]
         for heading in ("REQUESTS OVER TIME", "MODEL SHARE", "BREAKERS", "CLASSES"):
             assert heading in html_body
     finally:
