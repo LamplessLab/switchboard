@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
+from urllib.parse import urlsplit, urlunsplit
 
 from switchboard.availability import DEFAULT_EPSILON, DEFAULT_HEALTH_FLOOR, Member, choose
 from switchboard.cost import Window, estimate_tokens, expected_cost, gate
@@ -359,6 +360,39 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        if self.path.split("?", 1)[0].rstrip("/") == "/health":
+            upstreams = []
+            for provider in self.config.providers:
+                parts = urlsplit(provider.base_url)
+                # Health is public metadata: discard URL credentials, query parameters,
+                # and fragments so endpoint URLs cannot disclose key material.
+                host = parts.hostname or ""
+                if ":" in host:
+                    host = f"[{host}]"
+                if parts.port is not None:
+                    host = f"{host}:{parts.port}"
+                safe_url = urlunsplit((parts.scheme, host, parts.path, "", ""))
+                upstreams.append(
+                    {
+                        "name": provider.name,
+                        "kind": provider.kind,
+                        "base_url": safe_url,
+                        "model_count": len(provider.models),
+                    }
+                )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "status": "ok",
+                    "upstreams": upstreams,
+                    "auth_mode": "bearer" if _expected_token(self.config.env) else "disabled",
+                    "spend_caps": {
+                        "ceiling_usd": self.config.ceiling_usd,
+                        "window_s": self.config.window_s,
+                    },
+                },
+            )
+            return
         if not self._authorized():
             return
         if self.path.rstrip("/") == "/v1/models":
