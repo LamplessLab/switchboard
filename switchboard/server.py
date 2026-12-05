@@ -32,7 +32,14 @@ from switchboard.auth import (
     load_store,
 )
 from switchboard.availability import DEFAULT_EPSILON, DEFAULT_HEALTH_FLOOR, Member, choose
-from switchboard.cost import Window, estimate_tokens, expected_cost, gate
+from switchboard.cost import (
+    UserSpendError,
+    Window,
+    estimate_tokens,
+    expected_cost,
+    gate,
+    user_gate,
+)
 from switchboard.prices import Price
 from switchboard.providers import Provider
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
@@ -65,6 +72,13 @@ class ProxyConfig:
     epsilon: float = DEFAULT_EPSILON
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
     ledger: list[dict[str, object]] = field(default_factory=list)
+    # PLAN 5.2: per-user ceiling + window, from config auth.caps_per_user.
+    # ``None`` disables per-user enforcement (single mode keeps the shared
+    # budget above, behaviour unchanged). Both must be positive when set.
+    per_user_ceiling_usd: float | None = None
+    per_user_window_s: float | None = None
+    # in-memory per-user spend ledger: {"user","model","tokens_in","tokens_out","ts"}
+    user_ledger: list[dict[str, object]] = field(default_factory=list)
     # PLAN 5.1: "single" (shared bearer token, default) or "keys" (per-user
     # store). Fail closed: anything else resolves to no authenticated user.
     auth_mode: str = AUTH_MODE_SINGLE
@@ -277,6 +291,58 @@ def _check_cost_gate(
     return tokens_in, tokens_out, projected, total
 
 
+def _per_user_cap(config: ProxyConfig) -> tuple[float, float] | None:
+    """The ``(ceiling_usd, window_s)`` per-user cap, or ``None`` when disabled.
+
+    Enforcement is on only when both fields are set (config validation keeps
+    them paired); anything else resolves to ``None`` so single mode is
+    unchanged.
+    """
+    ceiling = config.per_user_ceiling_usd
+    window = config.per_user_window_s
+    if ceiling is None or window is None:
+        return None
+    return float(ceiling), float(window)
+
+
+def _check_user_spend_gate(
+    config: ProxyConfig,
+    payload: Mapping[str, Any],
+    model_name: str,
+    tokens_in: int,
+    tokens_out: int,
+) -> None:
+    """Fail closed with :class:`UserSpendError` when a user is over budget.
+
+    No-op when per-user caps are unset or the request has no authenticated
+    user (single mode). The offending request is included in the projection so
+    a request that would cross the ceiling is rejected before any upstream call.
+    """
+    cap = _per_user_cap(config)
+    user = config.current_user
+    if cap is None or user is None:
+        return
+    ceiling, window_s = cap
+    now = config.now()
+    window = Window(start=now - window_s, end=now, now=now)
+    request_record = {
+        "user": user,
+        "model": model_name,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "ts": now,
+    }
+    allowed, total, retry = user_gate(
+        [*config.user_ledger, request_record], user, ceiling, window, sheet=config.sheet
+    )
+    if not allowed:
+        raise UserSpendError(
+            f"per-user spend ceiling exceeded: projected ${total:.6f} > "
+            f"${ceiling:.6f}; retry in {retry:.0f}s",
+            retry,
+        )
+
+
 def _provider_by_name(providers: Sequence[Provider], name: str) -> Provider:
     for provider in providers:
         if provider.name == name:
@@ -361,6 +427,23 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_rate_limit(self, exc: UserSpendError) -> None:
+        """Emit ``429`` with ``Retry-After`` and a ``rate_limit_error`` body.
+
+        The retry hint is the whole number of seconds until the user's window
+        rolls, in both the header and the JSON body. No upstream is called.
+        """
+        retry = max(0, round(exc.retry_after))
+        payload = _json_error(str(exc), "rate_limit_error")
+        payload["error"]["retry_after"] = retry
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(HTTPStatus.TOO_MANY_REQUESTS)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Retry-After", str(retry))
         self.end_headers()
         self.wfile.write(raw)
 
@@ -512,6 +595,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
 
+        # PLAN 5.2: per-user ceiling, before any upstream call.
+        try:
+            _check_user_spend_gate(self.config, payload, model_name, tokens_in, tokens_out)
+        except UserSpendError as exc:
+            self._send_rate_limit(exc)
+            return
+
         provider = _provider_by_name(self.config.providers, candidate.provider)
         key = provider.resolve_key(dict(self.config.env))
         url = provider.base_url.rstrip("/") + "/chat/completions"
@@ -541,14 +631,16 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         # Record projected spend after a forward attempt.
-        self.config.ledger.append(
-            {
-                "model": model_name,
-                "tokens_in": tokens_in,
-                "tokens_out": tokens_out,
-                "ts": self.config.now(),
-            }
-        )
+        record = {
+            "model": model_name,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "ts": self.config.now(),
+        }
+        self.config.ledger.append(record)
+        user = self.config.current_user
+        if user is not None and _per_user_cap(self.config) is not None:
+            self.config.user_ledger.append({**record, "user": user})
 
         if status >= 400:
             # pass through upstream JSON error

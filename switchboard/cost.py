@@ -40,6 +40,20 @@ class CostError(ValueError):
     """A cost input is malformed (bad token count, bad ceiling, bad window)."""
 
 
+class UserSpendError(CostError):
+    """A per-user spend ceiling would be exceeded (PLAN 5.2).
+
+    Carries the ``retry_after`` seconds until the user's window rolls, so the
+    server can emit ``429`` with a ``Retry-After`` header and a
+    ``rate_limit_error`` body. Fails closed: the request is rejected before any
+    upstream call is made.
+    """
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 @dataclass(frozen=True)
 class Window:
     """One clock reading for :func:`hourly_spend`.
@@ -222,6 +236,88 @@ def gate(
 def now_epoch() -> float:
     """Current epoch seconds. The one clock read; injected everywhere else."""
     return datetime.now(UTC).timestamp()
+
+
+def user_window_spend(
+    requests: Iterable[Mapping[str, object]],
+    user: object,
+    window: Window,
+    *,
+    sheet: Mapping[str, Price] | None = None,
+) -> float:
+    """Sum the expected cost of ``user``'s requests whose timestamp is in ``window``.
+
+    PLAN 5.2 per-user ledger read. A request is attributed to ``user`` when its
+    ``user`` field equals ``user``; a request with no ``user`` field is treated
+    as the shared budget (single mode) and is *not* counted against a specific
+    user. A request outside ``[start, end]`` is skipped, exactly like
+    :func:`hourly_spend`. Never mutates the inputs.
+    """
+    if not isinstance(window, Window):
+        raise CostError(f"window must be a Window, got {type(window).__name__}")
+    if not isinstance(window.start, (int, float)) or isinstance(window.start, bool):
+        raise CostError("window.start and window.end must be numbers")
+    if not isinstance(window.end, (int, float)) or isinstance(window.end, bool):
+        raise CostError("window.start and window.end must be numbers")
+    start = float(window.start)
+    end = float(window.end)
+    if end < start:
+        raise CostError(f"window.end ({window.end}) must be >= window.start ({window.start})")
+    prices: dict[str, Price] = dict(load_sheet()) if sheet is None else dict(sheet)
+    total = 0.0
+    for request in requests:
+        if not isinstance(request, Mapping):
+            raise CostError(f"requests must contain mappings, got {type(request).__name__}")
+        if request.get("user") != user:
+            continue
+        ts = request.get("ts", request.get("timestamp"))
+        if ts is not None:
+            if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+                raise CostError(f"request timestamp must be a number, got {ts!r}")
+            ts_value = float(ts)
+            if ts_value < start or ts_value > end:
+                continue
+        total += _request_cost(request, prices)
+    return total
+
+
+def retry_after(window: Window) -> float:
+    """Seconds until ``window`` rolls (its ``end``), never negative.
+
+    The value the server puts in a ``Retry-After`` header and a
+    ``rate_limit_error`` body. An already-elapsed window yields ``0.0``.
+    """
+    if not isinstance(window, Window):
+        raise CostError(f"window must be a Window, got {type(window).__name__}")
+    remaining = float(window.end) - window.current()
+    return remaining if remaining > 0.0 else 0.0
+
+
+def user_gate(
+    requests: Iterable[Mapping[str, object]],
+    user: object,
+    ceiling_usd: object,
+    window: Window,
+    *,
+    sheet: Mapping[str, Price] | None = None,
+) -> tuple[bool, float, float]:
+    """Decide whether ``user`` may proceed under a per-user spend ceiling.
+
+    Returns ``(allowed, projected_cost, retry_after)`` where ``projected_cost``
+    is the user's :func:`user_window_spend` and ``retry_after`` is
+    :func:`retry_after` of ``window``. Fails closed: when the projected spend is
+    **strictly greater** than ``ceiling_usd`` the request is rejected
+    (``allowed=False``); a projection exactly equal to the ceiling is allowed.
+    An unknown price is estimated (never zero). ``ceiling_usd`` must be a
+    non-negative number.
+    """
+    if not isinstance(ceiling_usd, (int, float)) or isinstance(ceiling_usd, bool):
+        raise CostError(f"ceiling_usd must be a non-negative number, got {ceiling_usd!r}")
+    ceiling = float(ceiling_usd)
+    if ceiling < 0:
+        raise CostError(f"ceiling_usd must be a non-negative number, got {ceiling_usd!r}")
+    projected = user_window_spend(requests, user, window, sheet=sheet)
+    return projected <= ceiling, projected, retry_after(window)
 
 
 # A clock is any callable returning epoch seconds. Injected, never read here.
