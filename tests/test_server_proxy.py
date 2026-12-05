@@ -269,8 +269,10 @@ def test_cost_gate_rejects_before_upstream() -> None:
 
 
 def test_upstream_error_passed_through() -> None:
+    # Failover retries candidates, but every candidate failing with 5xx
+    # still surfaces the upstream error to the client.
     transport = FakeTransport(
-        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})]
+        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 3
     )
     server, base = _start_server(transport=transport)
     try:
@@ -281,7 +283,42 @@ def test_upstream_error_passed_through() -> None:
         )
         assert status == 502
         assert payload["error"]["message"] == "bad gateway"
-        assert len(transport.calls) == 1
+        assert len(transport.calls) >= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_failover_on_429_then_success() -> None:
+    # First candidate rate-limits (429); hub retries the next candidate and
+    # the client sees a successful response from the second upstream.
+    transport = FakeTransport(
+        [
+            (
+                429,
+                {"error": {"message": "rate limited", "type": "rate_limit_error"}},
+            ),
+            (
+                200,
+                {
+                    "id": "chatcmpl-2",
+                    "object": "chat.completion",
+                    "model": "pricey-model",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+                },
+            ),
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 200
+        assert payload["model"] in {"cheap-model", "pricey-model"}
+        assert len(transport.calls) >= 2
     finally:
         server.shutdown()
         server.server_close()

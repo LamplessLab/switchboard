@@ -806,117 +806,134 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
 
-        provider = _provider_by_name(self.config.providers, chosen_provider)
-        key = provider.resolve_key(dict(self.config.env))
-        url = provider.base_url.rstrip("/") + "/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        # Intra-request failover: a rate-limited free tier (429) or a 5xx
+        # must not bounce the client — retry the next ranked candidate.
+        # 4xx client errors pass through untouched (retrying a bad request
+        # elsewhere is futile).
+        retry_candidates: list[Candidate] = []
+        for candidate in _candidates_for_class(self.config.providers, klass):
+            state = breaker_transition(
+                self.config.breaker_states.get(candidate.provider, BreakerState()),
+                now=self.config.now(),
+                failure_threshold=self.config.breaker_failure_threshold,
+                cooldown_s=self.config.breaker_cooldown_s,
+            )
+            if state.mode != "open" and not state.probe_in_flight:
+                retry_candidates.append(candidate)
+        retry_candidates.sort(key=lambda c: 0 if c.provider == chosen_provider else 1)
+        last_status: int = HTTPStatus.BAD_GATEWAY
+        last_upstream: dict[str, Any] = {
+            "error": {"message": "no upstream answered", "type": "upstream_error"}
+        }
+        for candidate in retry_candidates[:5]:
+            chosen_provider = candidate.provider
+            chosen_model = candidate.model.name
+            provider = _provider_by_name(self.config.providers, chosen_provider)
+            key = provider.resolve_key(dict(self.config.env))
+            url = provider.base_url.rstrip("/") + "/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
 
-        forward = dict(payload)
-        forward["model"] = model_name
-        # non-streaming only
-        forward["stream"] = False
+            forward = dict(payload)
+            forward["model"] = model_name
+            # non-streaming only
+            forward["stream"] = False
 
-        started = time.perf_counter()
-        try:
-            status, upstream = self.transport(url, headers, forward, float(timeout))
-        except Exception as exc:
+            attempt_started = time.perf_counter()
+            try:
+                status, upstream = self.transport(url, headers, forward, float(timeout))
+            except Exception as exc:
+                if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
+                    monitor.add(
+                        {
+                            "ts": self.config.now(),
+                            "latency_ms": (time.perf_counter() - attempt_started) * 1000,
+                            "outcome": "error",
+                        },
+                        now=self.config.now(),
+                    )
+                self.config.breaker_states[chosen_provider] = breaker_transition(
+                    self.config.breaker_states.get(chosen_provider, BreakerState()),
+                    now=self.config.now(),
+                    success=False,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
+                last_status = HTTPStatus.BAD_GATEWAY
+                last_upstream = _json_error(
+                    f"upstream request failed: {type(exc).__name__}", "upstream_error"
+                )
+                continue
+
+            # 429 rate limits and 5xx open the breaker; 4xx client errors
+            # pass through untouched.
+            failover_worthy = status == 429 or status >= 500
+            self.config.breaker_states[chosen_provider] = breaker_transition(
+                self.config.breaker_states.get(chosen_provider, BreakerState()),
+                now=self.config.now(),
+                success=not failover_worthy,
+                failure_threshold=self.config.breaker_failure_threshold,
+                cooldown_s=self.config.breaker_cooldown_s,
+            )
+            if failover_worthy:
+                last_status = status
+                last_upstream = (
+                    upstream
+                    if isinstance(upstream, dict)
+                    else _json_error("upstream returned non-object JSON", "upstream_error")
+                )
+                continue
+            if not isinstance(upstream, dict):
+                last_status = HTTPStatus.BAD_GATEWAY
+                last_upstream = _json_error("upstream returned non-object JSON", "upstream_error")
+                continue
+
             if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
                 monitor.add(
                     {
                         "ts": self.config.now(),
-                        "latency_ms": (time.perf_counter() - started) * 1000,
-                        "outcome": "error",
+                        "latency_ms": (time.perf_counter() - attempt_started) * 1000,
+                        "outcome": "ok" if status < 400 else "error",
                     },
                     now=self.config.now(),
                 )
-            self.config.breaker_states[chosen_provider] = breaker_transition(
-                self.config.breaker_states.get(chosen_provider, BreakerState()),
-                now=self.config.now(),
-                success=False,
-                failure_threshold=self.config.breaker_failure_threshold,
-                cooldown_s=self.config.breaker_cooldown_s,
-            )
-            self._send_json(
-                HTTPStatus.BAD_GATEWAY,
-                _json_error(f"upstream request failed: {type(exc).__name__}", "upstream_error"),
-            )
+
+            # Record projected spend after a successful forward attempt.
+            record = {
+                "model": model_name,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "ts": self.config.now(),
+            }
+            self.config.ledger.append(record)
+            user = self.config.current_user
+            if user is not None and _per_user_cap(self.config) is not None:
+                self.config.user_ledger.append({**record, "user": user})
+
+            outcome = "error" if status >= 400 else "ok"
+            self._send_json(status, _normalize_upstream_response(upstream, model_name))
             self._log_request(
                 klass=klass,
-                outcome="error",
+                outcome=outcome,
                 chosen_provider=chosen_provider,
                 chosen_model=chosen_model,
                 spend_usd=projected,
             )
             return
 
-        if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
-            monitor.add(
-                {
-                    "ts": self.config.now(),
-                    "latency_ms": (time.perf_counter() - started) * 1000,
-                    "outcome": "ok" if status < 400 else "error",
-                },
-                now=self.config.now(),
-            )
-
-        self.config.breaker_states[chosen_provider] = breaker_transition(
-            self.config.breaker_states.get(chosen_provider, BreakerState()),
-            now=self.config.now(),
-            success=status < 500,
-            failure_threshold=self.config.breaker_failure_threshold,
-            cooldown_s=self.config.breaker_cooldown_s,
-        )
-
-        if not isinstance(upstream, dict):
-            self._send_json(
-                HTTPStatus.BAD_GATEWAY,
-                _json_error("upstream returned non-object JSON", "upstream_error"),
-            )
-            self._log_request(
-                klass=klass,
-                outcome="error",
-                chosen_provider=chosen_provider,
-                chosen_model=chosen_model,
-                spend_usd=projected,
-            )
-            return
-
-        # Record projected spend after a forward attempt.
-        record = {
-            "model": model_name,
-            "tokens_in": tokens_in,
-            "tokens_out": tokens_out,
-            "ts": self.config.now(),
-        }
-        self.config.ledger.append(record)
-        user = self.config.current_user
-        if user is not None and _per_user_cap(self.config) is not None:
-            self.config.user_ledger.append({**record, "user": user})
-
-        if status >= 400:
-            # pass through upstream JSON error
-            if "error" not in upstream:
-                upstream = _json_error(str(upstream), "upstream_error", code=str(status))
-            self._send_json(status, upstream)
-            self._log_request(
-                klass=klass,
-                outcome="error",
-                chosen_provider=chosen_provider,
-                chosen_model=chosen_model,
-                spend_usd=projected,
-            )
-            return
-
-        self._send_json(status, _normalize_upstream_response(upstream, model_name))
+        # Every candidate failed or was breaker-skipped.
+        if "error" not in last_upstream:
+            last_upstream = _json_error(str(last_upstream), "upstream_error")
+        self._send_json(last_status, last_upstream)
         self._log_request(
             klass=klass,
-            outcome="ok",
+            outcome="error",
             chosen_provider=chosen_provider,
             chosen_model=chosen_model,
             spend_usd=projected,
         )
+        return
 
 
 class ProxyServer(ThreadingHTTPServer):

@@ -190,9 +190,10 @@ def test_fallback_policy_falls_back_to_rules_when_decider_fails() -> None:
     assert policy.decide("vision", 4, ["image"]) == "vision"
 
 
-def test_fallback_policy_falls_back_when_decider_abstains() -> None:
-    # No api_key -> decider abstains; rules keep the known class ("text"),
-    # ignoring message_length.
+def test_fallback_policy_falls_back_when_decider_abstains(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No api_key (and no ambient env key) -> decider abstains; rules keep the
+    # known class ("text"), ignoring message_length.
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     policy = FallbackPolicy(OpenRouterDecider(DECISION_MODEL))
     assert policy.decide("text", 1, []) == "text"
 
