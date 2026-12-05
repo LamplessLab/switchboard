@@ -15,7 +15,31 @@ from typing import Any
 
 from switchboard.prices import Price
 from switchboard.providers import Model, Provider
-from switchboard.server import ProxyConfig, make_server
+from switchboard.server import LATENCY_WINDOW_SIZE, ProxyConfig, latency_percentiles, make_server
+
+
+def test_latency_percentiles_table() -> None:
+    cases = [
+        ([], {"p50": 0.0, "p95": 0.0, "n": 0}),
+        ([7.0], {"p50": 7.0, "p95": 7.0, "n": 1}),
+        ([1.0, 2.0, 3.0, 4.0, 5.0], {"p50": 3.0, "p95": 4.8, "n": 5}),
+    ]
+    for samples, expected in cases:
+        assert latency_percentiles(samples) == expected
+
+
+def test_latency_window_evicts_oldest_and_is_per_model() -> None:
+    from collections import deque
+
+    windows = {
+        "alpha/model-a": deque(range(LATENCY_WINDOW_SIZE + 1), maxlen=LATENCY_WINDOW_SIZE),
+        "bravo/model-a": deque([900.0], maxlen=LATENCY_WINDOW_SIZE),
+    }
+    windows["alpha/model-a"].append(101.0)
+    assert len(windows["alpha/model-a"]) == LATENCY_WINDOW_SIZE
+    assert windows["alpha/model-a"][0] == 2
+    assert latency_percentiles(windows["bravo/model-a"]) == {"p50": 900.0, "p95": 900.0, "n": 1}
+
 
 AUTH_TOKEN = "sk-secret-token-123"
 

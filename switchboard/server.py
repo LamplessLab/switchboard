@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -58,6 +59,22 @@ from switchboard.routing import Candidate, RoutingError, required_class, select_
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, dict[str, Any]]]
 Clock = Callable[[], float]
 Rng = Any  # object with random() -> float, like random.Random
+LATENCY_WINDOW_SIZE = 100
+
+
+def latency_percentiles(samples: Sequence[float]) -> dict[str, float | int]:
+    """Summarize samples using linearly interpolated percentiles."""
+    if not samples:
+        return {"p50": 0.0, "p95": 0.0, "n": 0}
+    ordered = sorted(samples)
+
+    def percentile(fraction: float) -> float:
+        position = (len(ordered) - 1) * fraction
+        lower = int(position)
+        upper = min(lower + 1, len(ordered) - 1)
+        return float(ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower))
+
+    return {"p50": percentile(0.5), "p95": percentile(0.95), "n": len(ordered)}
 
 
 class _DeterministicRng:
@@ -83,6 +100,7 @@ class ProxyConfig:
     breaker_failure_threshold: int = 3
     breaker_cooldown_s: float = 30.0
     breaker_states: dict[str, BreakerState] = field(default_factory=dict, repr=False)
+    latency_windows: dict[str, deque[float]] = field(default_factory=dict, repr=False)
     health_floor: float = DEFAULT_HEALTH_FLOOR
     epsilon: float = DEFAULT_EPSILON
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
@@ -618,6 +636,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _record_latency(self, candidate: Candidate, latency_ms: float) -> None:
+        key = _model_breaker_key(candidate)
+        samples = self.config.latency_windows.get(key)
+        if samples is None:
+            samples = deque(maxlen=LATENCY_WINDOW_SIZE)
+            self.config.latency_windows[key] = samples
+        samples.append(latency_ms)
+
     def _send_html(self, status: int, body: str) -> None:
         raw = body.encode("utf-8")
         self.send_response(status)
@@ -761,6 +787,11 @@ class _Handler(BaseHTTPRequestHandler):
                     # "open" = failing fast, "half_open" = probing.
                     "breakers": {
                         name: state.mode for name, state in self.config.breaker_states.items()
+                    },
+                    "latency_ms": {
+                        name: latency_percentiles(samples)
+                        for name, samples in self.config.latency_windows.items()
+                        if samples
                     },
                 },
             )
@@ -984,6 +1015,7 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 status, upstream = self.transport(url, headers, forward, float(timeout))
             except Exception as exc:
+                self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
                 if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
                     monitor.add(
                         {
@@ -1013,6 +1045,8 @@ class _Handler(BaseHTTPRequestHandler):
                     f"upstream request failed: {type(exc).__name__}", "upstream_error"
                 )
                 continue
+
+            self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
 
             # 429 rate limits, 402 billing exhaustion and 5xx open the
             # breaker; other 4xx client errors pass through untouched.

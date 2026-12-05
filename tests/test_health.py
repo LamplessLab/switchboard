@@ -29,6 +29,7 @@ def test_health_reports_configured_pool_and_caps() -> None:
             "auth_mode": "bearer",
             "spend_caps": {"ceiling_usd": 10.0, "window_s": 3600.0},
             "breakers": {},
+            "latency_ms": {},
         }
     finally:
         server.shutdown()
