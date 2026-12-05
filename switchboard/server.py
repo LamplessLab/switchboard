@@ -860,6 +860,10 @@ class _Handler(BaseHTTPRequestHandler):
         for candidate in retry_candidates[:5]:
             chosen_provider = candidate.provider
             chosen_model = candidate.model.name
+            # The forward body must carry the CHOSEN candidate's model —
+            # a stale model_name from the pre-loop pick makes strict
+            # upstreams (meridian, azure) reject the request with 400.
+            model_name = candidate.model.name
             provider = _provider_by_name(self.config.providers, chosen_provider)
             key = provider.resolve_key(dict(self.config.env))
             url = provider.base_url.rstrip("/") + "/chat/completions"

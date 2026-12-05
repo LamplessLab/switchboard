@@ -365,6 +365,44 @@ def test_failover_on_402_billing_exhausted() -> None:
         server.server_close()
 
 
+def test_failover_forwards_chosen_model_name() -> None:
+    # When failover moves to another candidate, the forward body must carry
+    # the CHOSEN model — a stale pre-loop model name makes strict upstreams
+    # (meridian/azure) reject the request (400 Model must be one of...).
+    transport = FakeTransport(
+        [
+            (
+                429,
+                {"error": {"message": "rate limited", "type": "rate_limit_error"}},
+            ),
+            (
+                200,
+                {
+                    "id": "chatcmpl-4",
+                    "object": "chat.completion",
+                    "model": "pricey-model",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+                },
+            ),
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 200
+        assert payload["model"] == "pricey-model"
+        # The second upstream must receive ITS model name, not the first's.
+        assert len(transport.calls) >= 2
+        assert transport.calls[1].body["model"] == "pricey-model"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_malformed_json_fails_closed() -> None:
     transport = FakeTransport()
     server, base = _start_server(transport=transport)
