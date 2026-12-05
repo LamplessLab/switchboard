@@ -188,3 +188,11 @@ MIT
 Copy `switchboard.yaml`, export `SWITCHBOARD_AUTH_TOKEN=<token>`, then run:
 
     lampd serve --config switchboard.yaml
+
+## Hosted
+
+The hosted deployment is the self-hosted instance behind
+`router.lampless.cn` via a Cloudflare Tunnel: per-user keys, per-user
+spend caps, and the nightly golden eval. See
+[docs/HOSTED.md](docs/HOSTED.md) for the tunnel config, hostname setup,
+key rotation, and nightly eval wiring.
