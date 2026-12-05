@@ -510,6 +510,8 @@ class _Handler(BaseHTTPRequestHandler):
         chosen_provider: str | None = None,
         chosen_model: str | None = None,
         spend_usd: float = 0.0,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
     ) -> None:
         if self._request_id is None:
             return
@@ -520,6 +522,8 @@ class _Handler(BaseHTTPRequestHandler):
             chosen_provider=chosen_provider,
             chosen_model=chosen_model,
             spend_usd=spend_usd,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
         )
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -949,12 +953,22 @@ class _Handler(BaseHTTPRequestHandler):
 
             outcome = "error" if status >= 400 else "ok"
             self._send_json(status, _normalize_upstream_response(upstream, model_name))
+            # Token tally: prefer the upstream's own usage counts, fall back
+            # to the pre-flight estimate when the upstream omitted usage.
+            usage = upstream.get("usage") if isinstance(upstream, dict) else None
+            if isinstance(usage, dict):
+                tok_in = int(usage.get("prompt_tokens", tokens_in))
+                tok_out = int(usage.get("completion_tokens", tokens_out))
+            else:
+                tok_in, tok_out = tokens_in, tokens_out
             self._log_request(
                 klass=klass,
                 outcome=outcome,
                 chosen_provider=chosen_provider,
                 chosen_model=chosen_model,
                 spend_usd=projected,
+                tokens_in=tok_in,
+                tokens_out=tok_out,
             )
             return
 

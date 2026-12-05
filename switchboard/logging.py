@@ -113,6 +113,14 @@ def _require_nonneg_number(value: object, label: str) -> float:
     return number
 
 
+def _require_nonneg_int(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise LoggingError(f"{label}: must be a non-negative integer")
+    if value < 0:
+        raise LoggingError(f"{label}: must be >= 0")
+    return value
+
+
 def _default_sink(line: str) -> None:
     sys.stderr.write(line + "\n")
 
@@ -156,13 +164,16 @@ class RequestLogger:
         spend_usd: float = 0.0,
         latency_ms: float | None = None,
         ts: float | None = None,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
     ) -> None:
         """Write one record for ``request_id``.
 
         The record carries ``request_id``, ``ts``, ``klass``,
-        ``chosen_provider``, ``chosen_model``, ``latency_ms``, ``outcome``
-        and ``spend_usd``. Credential-looking names or values raise
-        :class:`LoggingError` and nothing is written.
+        ``chosen_provider``, ``chosen_model``, ``latency_ms``, ``outcome``,
+        ``spend_usd`` and the token counts ``tokens_in``/``tokens_out``
+        (0 when unknown — e.g. pre-token-logging records). Credential-looking
+        names or values raise :class:`LoggingError` and nothing is written.
         """
         request_id = _require_text(request_id, "request_id")
         if not isinstance(klass, str) or klass not in CAPABILITY_CLASSES:
@@ -183,6 +194,8 @@ class RequestLogger:
         else:
             latency_ms = _require_nonneg_number(latency_ms, "latency_ms")
         ts_value = _require_number(self._clock(), "ts") if ts is None else _require_number(ts, "ts")
+        tokens_in_value = _require_nonneg_int(tokens_in, "tokens_in")
+        tokens_out_value = _require_nonneg_int(tokens_out, "tokens_out")
 
         record: dict[str, Any] = {
             "request_id": request_id,
@@ -193,6 +206,8 @@ class RequestLogger:
             "latency_ms": latency_ms,
             "outcome": outcome,
             "spend_usd": spend_usd,
+            "tokens_in": tokens_in_value,
+            "tokens_out": tokens_out_value,
         }
         for key, value in record.items():
             found = _credential_field(key, value)

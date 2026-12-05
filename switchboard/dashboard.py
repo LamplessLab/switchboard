@@ -79,6 +79,11 @@ __CSS__
     <div class="kpi-value" id="success-rate">__SUCCESS_RATE__</div>
     <div class="kpi-note" id="auth-mode">__AUTH_MODE__</div>
   </div>
+  <div class="kpi">
+    <div class="kpi-label">TOKENS 24H</div>
+    <div class="kpi-value" id="tokens-24h">0</div>
+    <div class="kpi-note" id="tokens-split">in 0 &middot; out 0</div>
+  </div>
 </section>
 <section class="charts">
   <div class="panel chart-wide">
@@ -129,6 +134,12 @@ const DASHBOARD_DATA = __DATA__;
   function fmtMs(ms) {
     return ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : Math.round(ms) + "ms";
   }
+  function fmtTok(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) { return (n / 1000000).toFixed(2) + "M"; }
+    if (n >= 1000) { return (n / 1000).toFixed(1) + "k"; }
+    return String(n);
+  }
   var data = DASHBOARD_DATA;
 
   function setText(id, text) {
@@ -138,7 +149,12 @@ const DASHBOARD_DATA = __DATA__;
   setText("req-1h", String(data.requests_last_1h));
   setText("req-24h", String(data.requests_last_24h));
   setText("spend-today", data.spend_today.toFixed(4) + " USD");
-  setText("auth-mode", "AUTH " + data.auth_mode);
+  setText("auth-mode", data.auth_mode);
+  setText("tokens-24h", fmtTok(data.tokens_total_24h));
+  setText(
+    "tokens-split",
+    "in " + fmtTok(data.tokens_in_24h) + " &middot; out " + fmtTok(data.tokens_out_24h),
+  );
 
   var series = data.series_24h || [];
   var total = data.requests_last_24h || 0;
@@ -316,6 +332,7 @@ const DASHBOARD_DATA = __DATA__;
         "<span class=\'tname\' title=\'" + m.model + "\'>" + m.model + "</span>" +
         "<span class=\'tbar\'><span class=\'tfill\' style=\'width:" + w + "%\'></span></span>" +
         "<span class=\'tn\'>" + m.requests + "</span>" +
+        "<span class=\'ttok\'>" + fmtTok(m.tokens || 0) + "</span>" +
         "<span class=\'tmeta\'>" + ok + "% ok &middot; " + lat + "</span></div>";
     }).join("") || "<div class=\'empty\'>no routed requests in the last 24h</div>";
   })();
@@ -571,7 +588,7 @@ main { max-width: 1080px; margin: 0 auto; padding: 1.6rem 1rem 4rem; }
 
 .trow {
   display: grid;
-  grid-template-columns: 200px 1fr 52px 150px;
+  grid-template-columns: 200px 1fr 52px 80px 140px;
   gap: 0.8rem;
   align-items: center;
   padding: 0.42rem 0.3rem;
@@ -594,6 +611,7 @@ main { max-width: 1080px; margin: 0 auto; padding: 1.6rem 1rem 4rem; }
   border-radius: 2px;
 }
 .tn { text-align: right; color: var(--text); }
+.ttok { text-align: right; color: var(--sky); }
 .tmeta { text-align: right; color: var(--dim); font-size: 0.68rem; }
 .empty {
   color: var(--dim);
@@ -633,8 +651,10 @@ class RequestRecord:
 
     Only the fields the dashboard aggregates survive parsing: ``ts``,
     ``klass``, the chosen model (``chosen_model``, kept as ``model``),
-    ``latency_ms``, ``outcome`` and ``spend_usd``. Request ids and every
-    credential-shaped field are dropped here, never carried forward.
+    ``latency_ms``, ``outcome``, ``spend_usd`` and the token counts
+    ``tokens_in``/``tokens_out`` (0 for pre-token-logging records).
+    Request ids and every credential-shaped field are dropped here, never
+    carried forward.
     """
 
     ts: float
@@ -643,6 +663,8 @@ class RequestRecord:
     latency_ms: float
     outcome: str
     spend_usd: float
+    tokens_in: int = 0
+    tokens_out: int = 0
 
 
 def _finite_number(value: object) -> float | None:
@@ -682,6 +704,17 @@ def parse_request_record(raw: object) -> RequestRecord | None:
     spend_usd = _finite_number(raw.get("spend_usd", 0.0))
     if spend_usd is None or spend_usd < 0.0:
         return None
+    tokens_in = raw.get("tokens_in", 0)
+    tokens_out = raw.get("tokens_out", 0)
+    if (
+        isinstance(tokens_in, bool)
+        or not isinstance(tokens_in, int)
+        or tokens_in < 0
+        or isinstance(tokens_out, bool)
+        or not isinstance(tokens_out, int)
+        or tokens_out < 0
+    ):
+        return None
     return RequestRecord(
         ts=ts,
         klass=klass,
@@ -689,6 +722,8 @@ def parse_request_record(raw: object) -> RequestRecord | None:
         latency_ms=latency_ms,
         outcome=outcome,
         spend_usd=spend_usd,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
     )
 
 
@@ -777,6 +812,20 @@ def build_dashboard_data(
     day_start = current - (current % 86400.0)
     spend_today = float(sum(record.spend_usd for record in record_list if record.ts >= day_start))
 
+    # Token usage tallies (in + out), per window.
+    def _tokens(recs: list[RequestRecord]) -> tuple[int, int]:
+        return (
+            sum(record.tokens_in for record in recs),
+            sum(record.tokens_out for record in recs),
+        )
+
+    recs_1h = [record for record in record_list if record.ts >= cutoff_1h]
+    recs_24h = [record for record in record_list if record.ts >= cutoff_24h]
+    recs_day = [record for record in record_list if record.ts >= day_start]
+    tokens_in_1h, tokens_out_1h = _tokens(recs_1h)
+    tokens_in_24h, tokens_out_24h = _tokens(recs_24h)
+    tokens_in_day, tokens_out_day = _tokens(recs_day)
+
     # Models: the configured models (provider order, then model order),
     # then any model seen in the log.
     model_names: list[str] = []
@@ -792,6 +841,8 @@ def build_dashboard_data(
     for name in model_names:
         group = [record for record in record_list if record.model == name]
         requests = len(group)
+        group_tokens_in = sum(record.tokens_in for record in group)
+        group_tokens_out = sum(record.tokens_out for record in group)
         if requests:
             avg_latency_ms = sum(record.latency_ms for record in group) / requests
             ok_count = sum(1 for record in group if record.outcome == "ok")
@@ -805,6 +856,7 @@ def build_dashboard_data(
                 "requests": requests,
                 "avg_latency_ms": avg_latency_ms,
                 "success_rate": success_rate,
+                "tokens": group_tokens_in + group_tokens_out,
             }
         )
 
@@ -869,6 +921,15 @@ def build_dashboard_data(
         "requests_last_1h": requests_last_1h,
         "requests_last_24h": requests_last_24h,
         "series_24h": series_24h,
+        "tokens_in_1h": tokens_in_1h,
+        "tokens_out_1h": tokens_out_1h,
+        "tokens_total_1h": tokens_in_1h + tokens_out_1h,
+        "tokens_in_24h": tokens_in_24h,
+        "tokens_out_24h": tokens_out_24h,
+        "tokens_total_24h": tokens_in_24h + tokens_out_24h,
+        "tokens_in_today": tokens_in_day,
+        "tokens_out_today": tokens_out_day,
+        "tokens_total_today": tokens_in_day + tokens_out_day,
         "models": models,
         "classes": classes,
         "breakers": breakers,

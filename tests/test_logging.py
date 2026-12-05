@@ -52,6 +52,8 @@ RECORD_KEYS = {
     "latency_ms",
     "outcome",
     "spend_usd",
+    "tokens_in",
+    "tokens_out",
 }
 
 OK_RESPONSE = (
@@ -298,3 +300,26 @@ def test_emit_rejects_credential_shaped_request_id() -> None:
     with pytest.raises(LoggingError):
         logger.emit("Bearer sk-secret", klass="text", outcome="ok")
     assert lines == []
+
+
+def test_emit_records_token_counts() -> None:
+    """Route-log records carry tokens_in/tokens_out (dashboard tally)."""
+    lines: list[str] = []
+
+    def sink(line: str) -> None:
+        lines.append(line)
+
+    logger = RequestLogger(sink=sink)
+    logger.emit(
+        "req-tok",
+        klass="text",
+        outcome="ok",
+        chosen_provider="bravo",
+        chosen_model="cheap-model",
+        spend_usd=0.01,
+        tokens_in=123,
+        tokens_out=45,
+    )
+    record = json.loads(lines[0])
+    assert record["tokens_in"] == 123
+    assert record["tokens_out"] == 45

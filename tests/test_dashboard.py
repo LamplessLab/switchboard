@@ -50,6 +50,8 @@ def _rec(
     latency_ms: float,
     outcome: str,
     spend_usd: float = 0.0,
+    tokens_in: int = 0,
+    tokens_out: int = 0,
 ) -> RequestRecord:
     return RequestRecord(
         ts=ts,
@@ -58,6 +60,8 @@ def _rec(
         latency_ms=latency_ms,
         outcome=outcome,
         spend_usd=spend_usd,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
     )
 
 
@@ -69,6 +73,8 @@ def _log_line(
     outcome: str,
     spend_usd: float = 0.0,
     request_id: str = "req-1",
+    tokens_in: int = 0,
+    tokens_out: int = 0,
 ) -> dict[str, object]:
     return {
         "request_id": request_id,
@@ -79,13 +85,25 @@ def _log_line(
         "latency_ms": latency_ms,
         "outcome": outcome,
         "spend_usd": spend_usd,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
     }
 
 
 def _sample_log_lines() -> list[object]:
     return [
-        _log_line(NOW, "text", "m1", 10.0, "ok", 0.01, "req-1"),
-        _log_line(NOW - 10.0, "text", "m1", 20.0, "error", 0.02, "req-2"),
+        _log_line(NOW, "text", "m1", 10.0, "ok", 0.01, "req-1", tokens_in=60, tokens_out=40),
+        _log_line(
+            NOW - 10.0,
+            "text",
+            "m1",
+            20.0,
+            "error",
+            0.02,
+            "req-2",
+            tokens_in=30,
+            tokens_out=20,
+        ),
         _log_line(NOW - 20.0, "text", None, 0.0, "denied", 0.0, "req-3"),
         "this line is not json",
         "{broken",
@@ -96,8 +114,8 @@ def _sample_log_lines() -> list[object]:
 
 def _sample_records() -> list[RequestRecord]:
     return [
-        _rec(NOW, "text", "m1", 10.0, "ok", 0.01),
-        _rec(NOW - 10.0, "text", "m1", 20.0, "error", 0.02),
+        _rec(NOW, "text", "m1", 10.0, "ok", 0.01, tokens_in=60, tokens_out=40),
+        _rec(NOW - 10.0, "text", "m1", 20.0, "error", 0.02, tokens_in=30, tokens_out=20),
         _rec(NOW - 100_000.0, "vision", "m2", 1.0, "ok", 0.03),
         _rec(NOW - 200_000.0, "text", "m2", 5.0, "ok", 0.04),
     ]
@@ -139,6 +157,7 @@ def test_build_dashboard_data_windows_models_classes_breakers() -> None:
         "requests": 2,
         "avg_latency_ms": 15.0,
         "success_rate": 0.5,
+        "tokens": 150,
     }
     assert by_model["m2"]["requests"] == 2
     assert by_model["m2"]["avg_latency_ms"] == pytest.approx(3.0)
@@ -176,7 +195,7 @@ def test_missing_or_empty_log_renders_zeros(tmp_path: Path) -> None:
     assert missing["requests_last_24h"] == 0
     assert missing["spend_today"] == 0.0
     assert missing["models"] == [
-        {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0}
+        {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0, "tokens": 0}
     ]
     assert missing["breakers"] == [{"provider": "p1", "state": "healthy"}]
     assert all(entry["requests"] == 0 for entry in missing["classes"])
@@ -187,7 +206,7 @@ def test_missing_or_empty_log_renders_zeros(tmp_path: Path) -> None:
     assert data["requests_last_1h"] == 0
     assert data["spend_today"] == 0.0
     assert data["models"] == [
-        {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0}
+        {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0, "tokens": 0}
     ]
 
 
@@ -278,9 +297,12 @@ def test_collect_dashboard_data_reads_jsonl_log(tmp_path: Path) -> None:
     assert data["requests_last_24h"] == 2
     assert data["auth_mode"] == "keys"
     assert data["models"] == [
-        {"model": "m1", "requests": 2, "avg_latency_ms": 15.0, "success_rate": 0.5}
+        {"model": "m1", "requests": 2, "avg_latency_ms": 15.0, "success_rate": 0.5, "tokens": 150}
     ]
     assert data["spend_today"] == pytest.approx(0.03)
+    assert data["tokens_in_24h"] == 90
+    assert data["tokens_out_24h"] == 60
+    assert data["tokens_total_24h"] == 150
     by_class = {entry["class"]: entry["requests"] for entry in data["classes"]}
     assert by_class == {"default": 0, "fast": 0, "long": 0, "text": 2, "vision": 0}
 
@@ -307,6 +329,12 @@ def test_render_dashboard_html_contract() -> None:
     # Hourly time series drives the line chart and sparklines.
     assert '"series_24h"' in html
     assert 24 <= len(data["series_24h"]) <= 25
+    # Token tally: 90 in / 60 out / 150 total over the 24h window.
+    assert data["tokens_in_24h"] == 90
+    assert data["tokens_out_24h"] == 60
+    assert data["tokens_total_24h"] == 150
+    assert 'id="tokens-24h"' in html
+    assert '"tokens_total_24h"' in html
     assert "<link" not in html
     assert "src=" not in html
     assert "href=" not in html
@@ -405,6 +433,11 @@ def test_dashboard_html_and_stats_match_log_data(
         data = json.loads(body)
         assert data["requests_last_1h"] == 2
         assert data["requests_last_24h"] == 2
+        # Token tally: 60+30 in, 40+20 out over the kept records.
+        assert data["tokens_in_24h"] == 90
+        assert data["tokens_out_24h"] == 60
+        assert data["tokens_total_24h"] == 150
+        assert data["models"][0]["tokens"] == 150
         assert data["models"][0]["success_rate"] == pytest.approx(0.5)
         assert data["spend_today"] == pytest.approx(0.03)
         assert "req-" not in body
