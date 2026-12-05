@@ -294,12 +294,19 @@ def test_render_dashboard_html_contract() -> None:
     assert '<meta http-equiv="refresh" content="10">' in html
     assert 'id="req-1h">2<' in html
     assert 'id="req-24h">2<' in html
-    assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html
-    assert "<td>m2</td><td>2</td><td>3.0</td><td>100%</td>" in html
+    # Charts render client-side from the embedded data blob.
+    assert 'id="line-chart"' in html
+    assert 'id="donut"' in html
+    assert 'id="spark-24h"' in html
+    assert 'id="breaker-grid"' in html
+    assert '"m1"' in html and '"m2"' in html
     assert '<span class="k">text</span><span class="v">3</span>' in html
     assert '<span class="k">vision</span><span class="v">1</span>' in html
     assert 'id="spend-today">0.0300 USD<' in html
     assert 'id="auth-mode">bearer<' in html
+    # Hourly time series drives the line chart and sparklines.
+    assert '"series_24h"' in html
+    assert 24 <= len(data["series_24h"]) <= 25
     assert "<link" not in html
     assert "src=" not in html
     assert "href=" not in html
@@ -309,7 +316,9 @@ def test_render_dashboard_html_contract() -> None:
 def test_render_dashboard_html_shows_breaker_state() -> None:
     data = _snapshot(_sample_records(), breaker_states={"p1": BreakerState("open", 3, NOW - 1.0)})
     html = render_dashboard_html(data)
-    assert "<td>p1</td><td>open</td>" in html
+    # Breaker cards are client-side; the state rides the embedded JSON.
+    assert '"provider": "p1"' in html
+    assert '"state": "open"' in html
 
 
 def test_dashboard_data_has_no_secrets(tmp_path: Path) -> None:
@@ -381,7 +390,10 @@ def test_dashboard_html_and_stats_match_log_data(
         assert "text/html" in headers.get("content-type", "")
         assert 'id="req-1h">2<' in html_body
         assert 'id="spend-today">0.0300 USD<' in html_body
-        assert "<td>m1</td><td>2</td><td>15.0</td><td>50%</td>" in html_body
+        # Client-side chart containers present; rows are drawn from the JSON blob.
+        assert 'id="line-chart"' in html_body
+        assert 'id="donut"' in html_body
+        assert "m1" in html_body
         assert 'http-equiv="refresh"' in html_body
         assert 'content="10"' in html_body
         assert "<link" not in html_body and "src=" not in html_body
@@ -397,7 +409,7 @@ def test_dashboard_html_and_stats_match_log_data(
         assert data["spend_today"] == pytest.approx(0.03)
         assert "req-" not in body
         assert f"const DASHBOARD_DATA = {json.dumps(data)};" in html_body
-        for heading in ("MODELS", "BREAKERS", "CLASSES"):
+        for heading in ("REQUESTS OVER TIME", "MODEL SHARE", "BREAKERS", "CLASSES"):
             assert heading in html_body
     finally:
         server.shutdown()
