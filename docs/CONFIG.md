@@ -69,6 +69,17 @@ auth:
 spend_caps:
   ceiling_usd: 5.0
   window_s: 3600
+
+timeouts:
+  text: 30.0
+  vision: 60.0
+  long: 120.0
+  fast: 20.0
+  default: 30.0
+
+circuit_breaker:
+  failure_threshold: 3
+  cooldown_s: 30.0
 ```
 
 The example references `DEEPSEEK_API_KEY` and `OPENAI_API_KEY`, so both must be
@@ -82,6 +93,8 @@ do not have its key.
 | `providers` | list | yes | The upstream pool. Must contain at least one provider. |
 | `auth` | mapping | yes | Client authentication. See [`auth`](#auth). |
 | `spend_caps` | mapping | yes | Shared spend ceiling and window. See [`spend_caps`](#spend_caps). |
+| `timeouts` | mapping | no | Per-class upstream timeout budgets; defaults to 30 s per class. See [`timeouts`](#timeouts). |
+| `circuit_breaker` | mapping | no | Consecutive-failure threshold and cooldown. See [`circuit_breaker`](#circuit_breaker). |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
 
@@ -183,6 +196,26 @@ workers do not share it. This block is authoritative; the
 the container environment are passed by `docker-compose.yml` but are not read
 by the loader.
 
+## `timeouts`
+
+One positive finite budget per capability class (`text`, `vision`, `long`,
+`fast`, `default`) — all five are required when present. A class with no
+budget is a hard `503`; requests are never sent without a budget. Defaults
+are 30 s per class. An upstream call that exceeds its budget aborts and
+counts as a breaker failure.
+
+## `circuit_breaker`
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `failure_threshold` | integer ≥ 1 | no | Consecutive upstream failures that open the breaker (default 3). |
+| `cooldown_s` | number > 0 | no | Seconds before an open breaker half-opens and allows one probe (default 30). |
+
+After the cooldown the breaker half-opens and admits exactly one probe
+request; a success closes it, a failure re-opens it for another cooldown.
+5xx responses count as failures; 4xx pass through without tripping the
+breaker. Breaker state is in memory and per process.
+
 ## Environment substitution
 
 Any string value may contain one or more `${NAME}` references. Substitution is
@@ -241,6 +274,8 @@ auth.keys_file
 spend_caps
 spend_caps.ceiling_usd
 spend_caps.window_s
+timeouts
+circuit_breaker
 ```
 
 ```config-values
