@@ -1,9 +1,10 @@
 """PLAN 9.1 — dashboard tests.
 
-Table-free but deterministic: injected clock, tmp_path sqlite log, no network.
-The cases assert behaviour: window counts, per-model/per-class aggregates,
-breaker labels, missing-log zeros, the HTML contract (inline CSS/JS only,
-meta refresh every 10s), auth on both routes, and no secret leakage.
+Deterministic: injected clock, tmp_path JSON-lines log, no network. The cases
+assert behaviour: window counts, per-model/per-class aggregates, breaker labels,
+missing-log zeros, malformed-line skipping, the sqlite path being ignored, the
+HTML contract (inline CSS/JS only, meta refresh every 10s), auth on both routes,
+and no secret leakage.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from switchboard.dashboard import (
     render_dashboard_html,
 )
 from switchboard.providers import Model, Provider
-from switchboard.routing_log import Entry, RoutingLog, Row
+from switchboard.routing_log import Row
 from switchboard.server import ProxyConfig, make_server
 
 NOW = 1_700_000_000.0
@@ -64,22 +65,32 @@ def _row(
     )
 
 
-def _entry(ts: float, klass: str, provider: str, latency_ms: float, cost_usd: float, outcome: str):
-    return Entry(
-        request_id=f"req-{ts}",
-        klass=klass,
-        chosen_provider=provider,
-        latency_ms=latency_ms,
-        cost_usd=cost_usd,
-        outcome=outcome,
-        ts=ts,
-    )
+def _record(
+    ts: float,
+    klass: str,
+    provider: str,
+    latency_ms: float,
+    spend_usd: float,
+    outcome: str,
+    *,
+    model: str | None = None,
+) -> dict[str, object]:
+    """One JSON-lines record shaped like :mod:`switchboard.logging` emits."""
+    return {
+        "request_id": f"req-{ts}",
+        "ts": ts,
+        "klass": klass,
+        "chosen_provider": provider,
+        "chosen_model": model if model is not None else provider,
+        "latency_ms": latency_ms,
+        "outcome": outcome,
+        "spend_usd": spend_usd,
+    }
 
 
-def _write_log(path: Path, entries: list[object]) -> None:
-    with RoutingLog(path) as log:
-        for entry in entries:
-            log.record(entry)
+def _write_log(path: Path, records: list[object]) -> None:
+    lines = [json.dumps(record) if isinstance(record, dict) else str(record) for record in records]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _snapshot(rows: list[Row], *, providers=None, breaker_states=None, auth_mode: str = "bearer"):
@@ -135,7 +146,7 @@ def test_breaker_state_labels() -> None:
 
 def test_missing_log_file_renders_zeros(tmp_path: Path) -> None:
     data = collect_dashboard_data(
-        tmp_path / "missing.sqlite",
+        tmp_path / "missing.jsonl",
         providers=PROVIDERS,
         breaker_states={},
         auth_mode="bearer",
@@ -151,24 +162,99 @@ def test_missing_log_file_renders_zeros(tmp_path: Path) -> None:
     assert all(entry["requests"] == 0 for entry in data["classes"])
 
 
-def test_load_rows_reads_the_log_file(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.sqlite"
-    _write_log(path, [_entry(NOW, "text", "p1", 10.0, 0.01, "ok")])
+def test_load_rows_reads_the_jsonl_log(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
+    _write_log(path, [_record(NOW, "text", "p1", 10.0, 0.01, "ok")])
     rows = load_rows(path)
     assert len(rows) == 1
     assert rows[0].klass == "text"
     assert rows[0].chosen_provider == "p1"
     assert rows[0].ts == NOW
-    assert load_rows(tmp_path / "nope.sqlite") == []
+    assert load_rows(tmp_path / "nope.jsonl") == []
 
 
-def test_collect_dashboard_data_reads_log_file(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.sqlite"
+def test_load_rows_maps_model_and_spend_aliases(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
+    # chosen_model wins over chosen_provider; cost_usd is accepted for spend_usd.
+    record = _record(NOW, "vision", "p2", 4.0, 0.05, "ok", model="m1")
+    del record["spend_usd"]
+    record["cost_usd"] = 0.05
+    _write_log(path, [record])
+    rows = load_rows(path)
+    assert len(rows) == 1
+    assert rows[0].chosen_provider == "m1"
+    assert rows[0].cost_usd == pytest.approx(0.05)
+
+
+def test_load_rows_falls_back_to_provider_when_model_absent(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
+    record = _record(NOW, "text", "p1", 10.0, 0.01, "ok")
+    record["chosen_model"] = None
+    _write_log(path, [record])
+    rows = load_rows(path)
+    assert len(rows) == 1
+    assert rows[0].chosen_provider == "p1"
+
+
+def test_load_rows_skips_malformed_lines(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
     _write_log(
         path,
         [
-            _entry(NOW, "text", "p1", 10.0, 0.01, "ok"),
-            _entry(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
+            "not json at all",
+            "[1, 2, 3]",  # valid JSON, not an object
+            {"klass": "text"},  # object, missing required fields
+            _record(NOW, "text", "p1", 10.0, 0.01, "ok"),
+            {
+                "ts": "nope",
+                "klass": "text",
+                "chosen_provider": "p1",
+                "latency_ms": 1.0,
+                "outcome": "ok",
+                "spend_usd": 0.0,
+            },  # non-numeric ts
+            _record(NOW - 5.0, "vision", "p2", 2.0, 0.02, "error"),
+        ],
+    )
+    rows = load_rows(path)
+    assert len(rows) == 2
+    assert {row.klass for row in rows} == {"text", "vision"}
+
+
+def test_load_rows_skips_rows_without_usable_timestamp(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
+    record = _record(NOW, "text", "p1", 10.0, 0.01, "ok")
+    del record["ts"]
+    _write_log(path, [record, _record(NOW, "text", "p1", 1.0, 0.0, "ok")])
+    rows = load_rows(path)
+    assert len(rows) == 1
+    assert rows[0].ts == NOW
+
+
+def test_load_rows_missing_file_does_not_create_it(tmp_path: Path) -> None:
+    path = tmp_path / "absent.jsonl"
+    assert load_rows(path) == []
+    assert not path.exists()
+
+
+def test_dashboard_ignores_stray_sqlite_file(tmp_path: Path) -> None:
+    # A leftover sqlite ledger at the old path must be ignored, never opened.
+    sqlite_path = tmp_path / "routing_log.sqlite"
+    sqlite_path.write_bytes(b"SQLite format 3\x00 not a real ledger")
+    before = sqlite_path.read_bytes()
+    rows = load_rows(sqlite_path)
+    assert rows == []
+    # The dashboard never wrote to or mutated the stray sqlite file.
+    assert sqlite_path.read_bytes() == before
+
+
+def test_collect_dashboard_data_reads_log_file(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
+    _write_log(
+        path,
+        [
+            _record(NOW, "text", "p1", 10.0, 0.01, "ok"),
+            _record(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
         ],
     )
     data = collect_dashboard_data(
@@ -182,6 +268,25 @@ def test_collect_dashboard_data_reads_log_file(tmp_path: Path) -> None:
     assert data["auth_mode"] == "keys"
     assert data["models"][0]["requests"] == 2
     assert data["models"][0]["success_rate"] == pytest.approx(0.5)
+
+
+def test_dashboard_windows_and_spend_today(tmp_path: Path) -> None:
+    path = tmp_path / "requests.jsonl"
+    _write_log(
+        path,
+        [
+            _record(NOW, "text", "p1", 10.0, 0.01, "ok"),
+            _record(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
+            _record(NOW - 7_200.0, "vision", "p2", 1.0, 0.03, "ok"),
+        ],
+    )
+    data = collect_dashboard_data(
+        path, providers=PROVIDERS, breaker_states={}, auth_mode="bearer", now=NOW
+    )
+    assert data["requests_last_1h"] == 2
+    assert data["requests_last_24h"] == 3
+    # All three rows share the same calendar day as NOW, so all spend counts.
+    assert data["spend_today"] == pytest.approx(0.06)
 
 
 def test_render_dashboard_html_contract() -> None:
@@ -268,12 +373,12 @@ def test_dashboard_routes_require_auth() -> None:
 def test_dashboard_html_and_stats_match_log_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    log_path = tmp_path / "ledger.sqlite"
+    log_path = tmp_path / "requests.jsonl"
     _write_log(
         log_path,
         [
-            _entry(NOW, "text", "p1", 10.0, 0.01, "ok"),
-            _entry(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
+            _record(NOW, "text", "p1", 10.0, 0.01, "ok"),
+            _record(NOW - 10.0, "text", "p1", 20.0, 0.02, "error"),
         ],
     )
     monkeypatch.setenv("SWITCHBOARD_ROUTING_LOG", str(log_path))
@@ -311,7 +416,7 @@ def test_dashboard_missing_log_renders_zeros_over_http(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("SWITCHBOARD_ROUTING_LOG", raising=False)
-    monkeypatch.setattr("switchboard.dashboard.DEFAULT_LOG_PATH", tmp_path / "nope.sqlite")
+    monkeypatch.setattr("switchboard.dashboard.DEFAULT_LOG_PATH", tmp_path / "nope.jsonl")
     server, url = _start(_make_config())
     try:
         status, _, body = _get(f"{url}/dashboard/stats", auth=TOKEN)

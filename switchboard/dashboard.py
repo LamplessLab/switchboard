@@ -1,15 +1,18 @@
 """PLAN 9.1 — built-in read-only dashboard.
 
-The dashboard reads the routing ledger (the sqlite file behind
-:mod:`switchboard.routing_log`) plus the breaker states, and renders one
-aggregate snapshot. Two surfaces expose the same data: ``GET /dashboard``
-serves a single self-contained HTML page (inline CSS/JS only, no external
-assets) and ``GET /dashboard/stats`` serves the same snapshot as JSON.
+The dashboard reads the JSON-lines request log (the file behind
+:mod:`switchboard.logging`, one JSON object per request) plus the breaker
+states, and renders one aggregate snapshot. Two surfaces expose the same data:
+``GET /dashboard`` serves a single self-contained HTML page (inline CSS/JS only,
+no external assets) and ``GET /dashboard/stats`` serves the same snapshot as
+JSON.
 
 Design rules, following the rest of the codebase:
 
 * stdlib only; every clock is injected (a clock callable or a fixed epoch).
-* A missing or unreadable log renders zeros, never an error.
+* A missing or unreadable log renders zeros, never an error, and is never
+  created or opened for writing.
+* Malformed, non-object, or invalid log lines are skipped, never fatal.
 * No credentials, hashes, request ids, or user identifiers are ever included;
   only counts and routing facts.
 """
@@ -17,8 +20,8 @@ Design rules, following the rest of the codebase:
 from __future__ import annotations
 
 import json
+import math
 import os
-import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from html import escape
 from pathlib import Path
@@ -26,14 +29,10 @@ from typing import Any
 
 from switchboard.availability import BreakerState, breaker_transition
 from switchboard.providers import CAPABILITY_CLASSES, Provider
-from switchboard.routing_log import RoutingLog, Row
+from switchboard.routing_log import Row
 
-DEFAULT_LOG_PATH = Path("data/routing_log.sqlite")
+DEFAULT_LOG_PATH = Path("data/routing_log.jsonl")
 LOG_PATH_ENV = "SWITCHBOARD_ROUTING_LOG"
-
-# The ledger reader fetches up to this many rows; a deployment log is bounded
-# by the number of requests served, so this is far above any real count.
-_ALL_ROWS_LIMIT = 1_000_000
 
 Clock = Callable[[], float]
 
@@ -134,33 +133,107 @@ th {
 
 
 def resolve_log_path() -> Path:
-    """The routing log path: the env override, else the default location."""
+    """The request log path: the env override, else the default location."""
     override = os.environ.get(LOG_PATH_ENV)
     if override:
         return Path(override)
     return DEFAULT_LOG_PATH
 
 
-def load_rows(log_path: Path | str | None = None) -> list[Row]:
-    """Read every routing row; a missing or unreadable log yields ``[]``.
+def _as_number(value: object) -> float | None:
+    """A finite float from a JSON number, or ``None`` for anything else.
 
-    The file is only opened when it exists, so a missing log never creates
-    one. An unreadable or non-ledger file is treated as no rows (the
-    dashboard renders zeros rather than failing).
+    Booleans are rejected (``bool`` is an ``int`` subclass); non-finite values
+    are rejected so a NaN/inf line never poisons an aggregate.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _row_from_mapping(data: Mapping[str, object]) -> Row | None:
+    """Map one parsed log object onto a :class:`Row`, or ``None`` if unusable.
+
+    The dashboard aggregates routing facts only; ``request_id`` and any other
+    identifier are deliberately dropped (never stored on the row). A line is
+    unusable — and skipped fail-closed — when a required field is missing or
+    invalid, or when it carries no usable ``ts`` (the aggregation windows and
+    spend-today bucket are all timestamp-driven, matching the sqlite ledger
+    where ``ts`` was ``NOT NULL``).
+    """
+    klass = data.get("klass")
+    if not isinstance(klass, str) or klass not in CAPABILITY_CLASSES:
+        return None
+
+    chosen_model = data.get("chosen_model")
+    if not isinstance(chosen_model, str) or not chosen_model.strip():
+        chosen_model = data.get("chosen_provider")
+    if not isinstance(chosen_model, str) or not chosen_model.strip():
+        return None
+
+    latency_ms = _as_number(data.get("latency_ms"))
+    if latency_ms is None or latency_ms < 0.0:
+        return None
+
+    outcome = data.get("outcome")
+    if not isinstance(outcome, str) or not outcome.strip():
+        return None
+
+    ts = _as_number(data.get("ts"))
+    if ts is None:
+        return None
+
+    spend = data.get("spend_usd")
+    if spend is None:
+        spend = data.get("cost_usd")
+    cost_usd = _as_number(spend)
+    if cost_usd is None or cost_usd < 0.0:
+        return None
+
+    return Row(
+        id=0,
+        ts=ts,
+        request_id="",
+        klass=klass,
+        chosen_provider=chosen_model,
+        latency_ms=latency_ms,
+        fallback_chain=(),
+        cost_usd=cost_usd,
+        outcome=outcome,
+        quality=None,
+    )
+
+
+def load_rows(log_path: Path | str | None = None) -> list[Row]:
+    """Read every request row from the JSON-lines log; a missing log yields ``[]``.
+
+    The file is only read when it exists, so a missing log never creates one.
+    An unreadable file, a blank line, or a line that is not a JSON object with
+    usable routing facts is skipped — never fatal — so the dashboard renders
+    zeros (or the valid subset) rather than failing.
     """
     path = resolve_log_path() if log_path is None else Path(log_path)
     if not path.is_file():
         return []
     try:
-        log = RoutingLog(path)
-    except (OSError, sqlite3.Error):
+        text = path.read_text(encoding="utf-8")
+    except OSError:
         return []
-    try:
-        return log.recent(_ALL_ROWS_LIMIT)
-    except (OSError, sqlite3.Error):
-        return []
-    finally:
-        log.close()
+    rows: list[Row] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(raw, Mapping):
+            continue
+        row = _row_from_mapping(raw)
+        if row is not None:
+            rows.append(row)
+    return rows
 
 
 def _resolve_now(now: Clock | float) -> float:
