@@ -422,3 +422,34 @@ def test_dashboard_missing_log_renders_zeros_over_http(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_dashboard_routes_accept_query_token() -> None:
+    server, url = _start(_make_config())
+    try:
+        # ?token= unlocks both dashboard routes without a header.
+        status, _, body = _get(f"{url}/dashboard?token={TOKEN}")
+        assert status == 200
+        assert TOKEN not in body
+        status, _, body = _get(f"{url}/dashboard/stats?token={TOKEN}")
+        assert status == 200
+        assert TOKEN not in body
+        # an invalid query token is a 401 on both routes, and is not echoed.
+        for route in ("/dashboard", "/dashboard/stats"):
+            status, _, body = _get(f"{url}{route}?token=wrong-token")
+            assert status == 401
+            assert "wrong-token" not in body
+        # header precedence: an invalid header beats a valid query token.
+        status, _, body = _get(f"{url}/dashboard?token={TOKEN}", auth="wrong-token")
+        assert status == 401
+        assert "wrong-token" not in body
+        # and a valid header beats an invalid query token.
+        status, _, body = _get(f"{url}/dashboard?token=wrong-token", auth=TOKEN)
+        assert status == 200
+        assert TOKEN not in body
+        # the query token only unlocks the two dashboard routes.
+        status, _, _ = _get(f"{url}/v1/models?token={TOKEN}")
+        assert status == 401
+    finally:
+        server.shutdown()
+        server.server_close()

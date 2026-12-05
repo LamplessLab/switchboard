@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from switchboard.auth import (
     AUTH_MODE_KEYS,
@@ -163,6 +163,19 @@ def _extract_bearer(header: str | None) -> str | None:
     if not token:
         return None
     return token
+
+
+def _query_token(path: str) -> str | None:
+    """Return the ``token`` query parameter from a request path, if present.
+
+    Only the first ``token`` value is used. The value is for authentication
+    only; it is never logged or echoed back.
+    """
+    params = parse_qs(urlsplit(path).query)
+    values = params.get("token")
+    if values:
+        return values[0]
+    return None
 
 
 def _token_matches(presented: str, expected: str) -> bool:
@@ -572,8 +585,12 @@ class _Handler(BaseHTTPRequestHandler):
         config.key_store = store
         return store
 
-    def _authorized(self) -> bool:
+    def _authorized(self, presented: str | None = None) -> bool:
         """Authenticate the request; fail closed with a 401 on any doubt.
+
+        ``presented`` overrides the token extracted from the
+        ``Authorization: Bearer`` header; ``None`` extracts the bearer
+        token from the header as before.
 
         ``single`` mode keeps the historical constant-time bearer check.
         ``keys`` mode resolves the presented key to a user id through the
@@ -581,7 +598,8 @@ class _Handler(BaseHTTPRequestHandler):
         secret never appears in the response body or in a log line, and no
         upstream call is made unless this returns ``True``.
         """
-        presented = _extract_bearer(self.headers.get("Authorization"))
+        if presented is None:
+            presented = _extract_bearer(self.headers.get("Authorization"))
         if self.config.auth_mode == AUTH_MODE_KEYS:
             store = self._store()
             user = None if store is None or presented is None else store.resolve(presented)
@@ -647,7 +665,14 @@ class _Handler(BaseHTTPRequestHandler):
             )
             self._log_request(klass="text", outcome="ok")
             return
-        if not self._authorized():
+        path = self.path.split("?", 1)[0].rstrip("/")
+        presented: str | None = None
+        if path in ("/dashboard", "/dashboard/stats"):
+            # PLAN 9.2: the dashboard routes also accept ?token=<key>;
+            # a Bearer header takes precedence.
+            header_token = _extract_bearer(self.headers.get("Authorization"))
+            presented = header_token if header_token is not None else _query_token(self.path)
+        if not self._authorized(presented):
             self._log_request(klass="text", outcome="denied")
             return
         if self.path.rstrip("/") == "/v1/models":
@@ -664,7 +689,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
             self._log_request(klass="text", outcome="ok")
             return
-        path = self.path.split("?", 1)[0].rstrip("/")
         if path == "/dashboard":
             html = render_dashboard_html(self._dashboard_data())
             self._send_html(HTTPStatus.OK, html)
