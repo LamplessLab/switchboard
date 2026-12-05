@@ -671,12 +671,39 @@ class _Handler(BaseHTTPRequestHandler):
             return
         path = self.path.split("?", 1)[0].rstrip("/")
         presented: str | None = None
+        authorized = False
         if path in ("/dashboard", "/dashboard/stats"):
             # PLAN 9.2: the dashboard routes also accept ?token=<key>;
-            # a Bearer header takes precedence.
+            # a Bearer header takes precedence. In keys mode the admin
+            # token is not a user key, so it is accepted directly here.
             header_token = _extract_bearer(self.headers.get("Authorization"))
             presented = header_token if header_token is not None else _query_token(self.path)
-        if not self._authorized(presented):
+            if self.config.auth_mode == AUTH_MODE_KEYS:
+                store = self._store()
+                user = None if store is None or presented is None else store.resolve(presented)
+                if (
+                    user is None
+                    and presented is not None
+                    and _token_matches(presented, _expected_token(self.config.env))
+                ):
+                    user = "admin"
+                self.config.current_user = user
+                authorized = user is not None
+                if not authorized:
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        _json_error(
+                            "missing or invalid API key",
+                            "invalid_request_error",
+                            code="invalid_api_key",
+                        ),
+                    )
+            else:
+                authorized = self._authorized(presented)
+            if not authorized:
+                self._log_request(klass="text", outcome="denied")
+                return
+        elif not self._authorized(presented):
             self._log_request(klass="text", outcome="denied")
             return
         if self.path.rstrip("/") == "/v1/models":

@@ -465,3 +465,26 @@ def test_dashboard_routes_accept_query_token() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_dashboard_accepts_admin_token_in_keys_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """keys-mode dashboards accept the admin token via ?token= (not a user key)."""
+    log_path = tmp_path / "server.log"
+    _write_log(log_path, _sample_log_lines())
+    monkeypatch.setenv("SWITCHBOARD_LOG_FILE", str(log_path))
+    config = _make_config()
+    config.auth_mode = "keys"
+    server, url = _start(config)
+    try:
+        status, _, body = _get(f"{url}/dashboard/stats?token={TOKEN}")
+        assert status == 200
+        data = json.loads(body)
+        # Fixture lines + this very request are both inside the 1h window.
+        assert data["requests_last_1h"] >= 2
+        status, _, _ = _get(f"{url}/dashboard/stats?token=wrong-token")
+        assert status == 401
+    finally:
+        server.shutdown()
+        server.server_close()
