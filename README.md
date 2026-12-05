@@ -170,6 +170,49 @@ unset variable is required).
 The routing ledger (`routing_log` sqlite DB) is stored on the `/data` volume so
 it survives container restarts.
 
+### Decision-model plug-in
+
+Route choice has one seam: `switchboard/policy.py`. With nothing configured it
+is the shipped policy — capability rules plus Thompson sampling over the routing
+ledger. An external decision model can be *injected* behind that same interface
+to make the choice instead, with no change to the router, the cost model, or the
+surfaces.
+
+The model is a plain object with one method (or any callable with the same
+signature). It is never imported by switchboard, and no third-party package is
+required — the caller constructs it and passes it in:
+
+```python
+from switchboard.policy import choose
+
+decision = choose(
+    candidates,            # the ranked Candidate list, standard order
+    loader=ledger_rows,    # iterable of routing-ledger rows
+    rng=rng,               # injected beta sampler
+    model=my_model,        # omitted -> shipped policy, unchanged
+    timeout_s=2.0,         # wall-clock budget for the model
+    clock=clock,           # injected epoch clock, read only for the budget
+)
+```
+
+The model is offered the candidates in `(cost tier, provider, model)` order plus
+the observed counts, and answers with one of those candidates, or `None` to
+abstain:
+
+```python
+class MyModel:
+    def decide(self, candidates, *, counts, rejected_rows):
+        return min(candidates, key=lambda c: counts[(c.provider, c.name)].beta)
+```
+
+It is advisory and **fails closed**. If it raises, runs past `timeout_s`, or
+answers with anything that is not one of the candidates it was offered — a name,
+an index, a foreign object — switchboard discards the answer and the standard
+policy decides. The fallback is the same deterministic function that runs when
+no model is configured, so a broken model can never crash a request and can never
+make routing random. The model is pure from switchboard's side: no network, no
+clock reads beyond the injected budget, no global RNG.
+
 ## Prior art
 
 [LiteLLM](https://github.com/BerriAI/litellm) (deployment groups, cooldowns, latency routing), [OpenRouter](https://openrouter.ai) (the hosted version of the availability layer), [New API](https://github.com/Calcium-Ion/new-api) (channel priority and auto-disable), [RouteLLM](https://github.com/lm-sys/RouteLLM) (difficulty routing), [FrugalGPT](https://arxiv.org/abs/2305.05176) (cascades), [claude-code-router](https://github.com/musistudio/claude-code-router) (scenario routing for a single CLI).
