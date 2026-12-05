@@ -421,6 +421,10 @@ def _http_transport(
     # (e.g. SiliconFlow 400s without it). Strip on non-stream requests.
     if not body.get("stream"):
         body.pop("stream_options", None)
+    # Azure rejects max_tokens on newer models (wants
+    # max_completion_tokens) — translate for azure endpoints.
+    if "azure" in url and "max_tokens" in body and "max_completion_tokens" not in body:
+        body["max_completion_tokens"] = body.pop("max_tokens")
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:

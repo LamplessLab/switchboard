@@ -1,7 +1,8 @@
-"""Regression: stream_options must not reach upstreams on non-stream requests.
+"""Upstream transport compatibility fixes (param translation + sanitization).
 
-SiliconFlow rejects stream_options without stream:true (HTTP 400, code 20015),
-while other OpenAI-compatible upstreams tolerate it. The hub sanitizes.
+SiliconFlow rejects stream_options without stream:true (HTTP 400, code 20015)
+while Azure rejects max_tokens on newer models (wants max_completion_tokens).
+The hub sanitizes/translates at the single forward choke point.
 """
 
 from __future__ import annotations
@@ -71,3 +72,33 @@ def test_stream_options_kept_on_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     body = captured["body"]
     assert isinstance(body, dict)
     assert body["stream_options"] == {"include_usage": True}
+
+
+def test_max_tokens_translated_on_azure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Azure rejects max_tokens on newer models; the hub translates."""
+    captured = _capture(monkeypatch)
+    status, _payload = _http_transport(
+        "https://example.openai.azure.com/openai/v1",
+        {},
+        {"model": "gpt-5-mini", "messages": [], "max_tokens": 64},
+        1.0,
+    )
+    assert status == 200
+    body = captured["body"]
+    assert isinstance(body, dict)
+    assert "max_tokens" not in body
+    assert body["max_completion_tokens"] == 64
+
+
+def test_max_tokens_kept_on_nonazure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-Azure upstreams receive max_tokens untouched."""
+    captured = _capture(monkeypatch)
+    _http_transport(
+        "https://api.siliconflow.cn/v1/chat/completions",
+        {},
+        {"model": "Xing4.1", "messages": [], "max_tokens": 32},
+        1.0,
+    )
+    body = captured["body"]
+    assert body["max_tokens"] == 32
+    assert "max_completion_tokens" not in body
