@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import IO, Any
 
 from switchboard.providers import CAPABILITY_CLASSES
 
@@ -123,6 +124,32 @@ def _require_nonneg_int(value: object, label: str) -> int:
 
 def _default_sink(line: str) -> None:
     sys.stderr.write(line + "\n")
+
+
+_LOG_FILE_ENV = "SWITCHBOARD_LOG_FILE"
+_log_file_handle: IO[str] | None = None
+
+
+def _file_sink_factory() -> Callable[[str], None]:
+    """Build a sink that appends JSON lines to SWITCHBOARD_LOG_FILE.
+
+    One process has one handle; created lazily on first use so importing the
+    module never touches the filesystem. The dashboard reads the same path,
+    so the console and the log agree by construction.
+    """
+
+    def sink(line: str) -> None:
+        global _log_file_handle
+        if _log_file_handle is None:
+            path = os.environ.get(_LOG_FILE_ENV)
+            if not path:
+                _default_sink(line)
+                return
+            _log_file_handle = open(path, "a", encoding="utf-8")
+        _log_file_handle.write(line + "\n")
+        _log_file_handle.flush()
+
+    return sink
 
 
 class RequestLogger:
@@ -223,10 +250,14 @@ _default_logger: RequestLogger | None = None
 
 
 def default_logger() -> RequestLogger:
-    """The process-wide default logger (stderr sink)."""
+    """The process-wide default logger.
+
+    Writes JSON lines to ``SWITCHBOARD_LOG_FILE`` when that env var is set
+    (the dashboard reads the same file), otherwise to stderr.
+    """
     global _default_logger
     if _default_logger is None:
-        _default_logger = RequestLogger()
+        _default_logger = RequestLogger(sink=_file_sink_factory())
     return _default_logger
 
 

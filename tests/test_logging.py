@@ -323,3 +323,22 @@ def test_emit_records_token_counts() -> None:
     record = json.loads(lines[0])
     assert record["tokens_in"] == 123
     assert record["tokens_out"] == 45
+
+
+def test_default_logger_writes_env_log_file(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """default_logger appends to SWITCHBOARD_LOG_FILE instead of stderr."""
+    from switchboard import logging as sb_logging
+
+    log = tmp_path / "routes.jsonl"
+    monkeypatch.setenv("SWITCHBOARD_LOG_FILE", str(log))
+    monkeypatch.setattr(sb_logging, "_default_logger", None)
+    monkeypatch.setattr(sb_logging, "_log_file_handle", None)
+    try:
+        sb_logging.default_logger().emit("req-file", klass="text", outcome="ok")
+        lines = [json.loads(line) for line in log.read_text().splitlines()]
+        assert lines[-1]["request_id"] == "req-file"
+        assert lines[-1]["outcome"] == "ok"
+    finally:
+        monkeypatch.setattr(sb_logging, "_default_logger", None)
+        monkeypatch.setattr(sb_logging, "_log_file_handle", None)
+        monkeypatch.delenv("SWITCHBOARD_LOG_FILE", raising=False)
