@@ -69,6 +69,19 @@ def test_class_timeout_budgets_and_breaker_config_load(tmp_path: Path) -> None:
     assert loaded.breaker_cooldown_s == 45.0
 
 
+def test_loaded_config_runs_a_live_clock(tmp_path: Path) -> None:
+    # Regression: load_config used to leave the frozen default (now=0.0), so a
+    # tripped breaker's cooldown never elapsed and the provider stayed
+    # excluded forever. A loaded config must read a real, advancing clock.
+    import time
+
+    config = _load(tmp_path, VALID)
+    first = config.now()
+    assert first > 0.0
+    time.sleep(0.01)
+    assert config.now() > first
+
+
 def test_missing_class_timeout_is_rejected(tmp_path: Path) -> None:
     config = {**VALID, "timeouts": {"text": 4}}
     with pytest.raises(ValidationError, match="timeouts must define"):

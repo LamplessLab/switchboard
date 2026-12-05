@@ -306,6 +306,45 @@ def test_requested_model_behind_open_breaker_says_so() -> None:
         server.server_close()
 
 
+def test_breaker_recovers_after_cooldown() -> None:
+    # An open breaker must not be a death sentence: once cooldown elapses the
+    # provider is probed again, a success closes the breaker, and the model is
+    # routable. (Frozen clocks made this unreachable in production.)
+    clock = [1000.0]
+    transport = FakeTransport(
+        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 12
+    )
+    server, base = _start_server(transport=transport, now=lambda: clock[0])
+    try:
+        # Each request fails over alpha→bravo (both 502); three alpha
+        # failures open alpha's breaker.
+        for _ in range(3):
+            status, _payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert status >= 400
+        status, payload = _request("GET", f"{base}/health")
+        assert payload["breakers"]["alpha"] == "open"
+
+        # Cooldown (30s default) elapses and the upstream recovers; the next
+        # request must probe alpha again, succeed, and close the breaker.
+        clock[0] += 100.0
+        transport.responses = [(200, {"id": "x", "choices": [], "usage": {}})]
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert status == 200
+        status, payload = _request("GET", f"{base}/health")
+        assert payload["breakers"]["alpha"] == "closed"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_cost_gate_rejects_before_upstream() -> None:
     transport = FakeTransport()
     server, base = _start_server(transport=transport, ceiling_usd=0.0)

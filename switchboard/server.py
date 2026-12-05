@@ -272,7 +272,8 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         # capability mismatch — never for a breaker exclusion (which must
         # say so instead of lying about capabilities).
         all_matches = [
-            c for c in _candidates_for_class(config.providers, class_name)
+            c
+            for c in _candidates_for_class(config.providers, class_name)
             if c.model.name == requested
         ]
         if not all_matches:
@@ -318,9 +319,11 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         cooldown_s=config.breaker_cooldown_s,
     )
     if state.mode == "half-open":
-        config.breaker_states[chosen.provider] = BreakerState(
-            state.mode, state.consecutive_failures, state.opened_at, probe_in_flight=True
-        )
+        # Record the cooldown→probe transition so /health reports it and the
+        # breaker history survives; the probe itself must run in THIS request,
+        # so the state stays selectable (probe_in_flight must not exclude the
+        # very request that initiated the probe — that deadlocks recovery).
+        config.breaker_states[chosen.provider] = state
     return chosen
 
 

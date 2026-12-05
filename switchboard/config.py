@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -144,6 +145,10 @@ def load_config(
         sheet=sheet,
         ceiling_usd=ceiling,
         window_s=window,
+        # A live clock is mandatory: with the frozen default (now=0.0) a
+        # tripped breaker's cooldown never elapses, so the provider stays
+        # excluded forever and explicit-model requests fail on every retry.
+        now=time.time,
         env={"SWITCHBOARD_AUTH_TOKEN": environment["SWITCHBOARD_AUTH_TOKEN"]}
         if mode == "single"
         else {},
