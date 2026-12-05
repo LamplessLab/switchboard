@@ -100,6 +100,24 @@ first-class citizens instead of a special case.
 Multi-tenancy changes the model slightly: spend ceilings and quality floors are
 per-user/per-deployment, not global. The routing math does not change.
 
+### Configuration reference (environment variables)
+
+The image reads every secret from the environment at boot; nothing sensitive is
+baked into a layer or written to disk. `switchboard.yaml` may reference a
+variable as `${NAME}`, resolved at load time (the load fails closed when an
+unset variable is required).
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `SWITCHBOARD_AUTH_TOKEN` | yes | Bearer token clients must send as `Authorization: Bearer <token>` when `auth.mode: single`. |
+| `SWITCHBOARD_SPEND_CEILING_USD` | no | Spend cap in USD per window. Compose default `5.0`; overrides `spend_caps.ceiling_usd`. |
+| `SWITCHBOARD_SPEND_WINDOW_S` | no | Spend window in seconds. Compose default `3600`; overrides `spend_caps.window_s`. |
+| `SWITCHBOARD_KEY_<NAME>` | per upstream | API key for an upstream whose `switchboard.yaml` entry uses `api_key: ${SWITCHBOARD_KEY_<NAME>}` (e.g. `SWITCHBOARD_KEY_X`). |
+| `<NAME>_API_KEY` | per upstream | API key for an upstream whose entry names it via `key_env: <NAME>` (e.g. `DEEPSEEK_API_KEY`). |
+
+The routing ledger (`routing_log` sqlite DB) is stored on the `/data` volume so
+it survives container restarts.
+
 ## Prior art
 
 [LiteLLM](https://github.com/BerriAI/litellm) (deployment groups, cooldowns, latency routing), [OpenRouter](https://openrouter.ai) (the hosted version of the availability layer), [New API](https://github.com/Calcium-Ion/new-api) (channel priority and auto-disable), [RouteLLM](https://github.com/lm-sys/RouteLLM) (difficulty routing), [FrugalGPT](https://arxiv.org/abs/2305.05176) (cascades), [claude-code-router](https://github.com/musistudio/claude-code-router) (scenario routing for a single CLI).
