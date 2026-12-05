@@ -66,6 +66,58 @@ No eval set, no adaptive routing. That's a hard prerequisite, not a nice-to-have
 - Not a benchmark suite.
 - Not a replacement for an agent's own fallback chain — the switchboard is the first hop, the local chain is the last resort.
 
+## Install
+
+Switchboard is a normal Python package (Python 3.11+) with one console script,
+`lampd`. Two supported installs:
+
+From PyPI:
+
+```
+pip install switchboard
+```
+
+From a local checkout (build a wheel, then install it into a clean venv):
+
+```
+python -m pip wheel --no-deps --wheel-dir dist .
+pip install dist/switchboard-*.whl
+```
+
+Verify the install and prove a cold start works end to end:
+
+```
+lampd --version
+./scripts/cold_start_smoke.sh
+```
+
+`scripts/cold_start_smoke.sh` builds a throwaway virtualenv, installs the
+package into it, and runs only documented commands (`lampd --version`,
+`lampd serve --help`). It exits non-zero on the first failure and needs
+nothing but the standard library and `pip`.
+
+## Quick start
+
+```
+# 1. install (see above)
+pip install switchboard
+
+# 2. export the required token and at least one upstream key
+export SWITCHBOARD_AUTH_TOKEN="choose-a-long-random-token"
+export DEEPSEEK_API_KEY="sk-..."
+
+# 3. point the sample config at your upstreams and serve it
+lampd serve --config switchboard.yaml
+```
+
+The server listens on `127.0.0.1:8000`. `GET /health` answers before auth;
+everything else requires `Authorization: Bearer $SWITCHBOARD_AUTH_TOKEN`.
+Smoke-test the endpoint:
+
+```
+curl -s localhost:8000/health
+```
+
 ## Deployment
 
 The product is deployable in two ways, and both matter:
