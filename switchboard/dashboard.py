@@ -1,15 +1,18 @@
 """PLAN 9.1 — built-in read-only dashboard.
 
-The dashboard reads the routing ledger (the sqlite file behind
-:mod:`switchboard.routing_log`) plus the breaker states, and renders one
-aggregate snapshot. Two surfaces expose the same data: ``GET /dashboard``
-serves a single self-contained HTML page (inline CSS/JS only, no external
-assets) and ``GET /dashboard/stats`` serves the same snapshot as JSON.
+The dashboard reads the JSON-lines request log (one JSON object per
+served request, written by the hub's request logger; the path comes from
+``SWITCHBOARD_LOG_FILE``, defaulting to ``server.log`` in the cwd) plus
+the breaker states, and renders one aggregate snapshot. Two surfaces
+expose the same data: ``GET /dashboard`` serves a single self-contained
+HTML page (inline CSS/JS only, no external assets) and
+``GET /dashboard/stats`` serves the same snapshot as JSON.
 
 Design rules, following the rest of the codebase:
 
 * stdlib only; every clock is injected (a clock callable or a fixed epoch).
 * A missing or unreadable log renders zeros, never an error.
+* Malformed log lines are skipped, never fatal.
 * No credentials, hashes, request ids, or user identifiers are ever included;
   only counts and routing facts.
 """
@@ -17,23 +20,20 @@ Design rules, following the rest of the codebase:
 from __future__ import annotations
 
 import json
+import math
 import os
-import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 from typing import Any
 
 from switchboard.availability import BreakerState, breaker_transition
 from switchboard.providers import CAPABILITY_CLASSES, Provider
-from switchboard.routing_log import RoutingLog, Row
+from switchboard.routing_log import OUTCOMES
 
-DEFAULT_LOG_PATH = Path("data/routing_log.sqlite")
-LOG_PATH_ENV = "SWITCHBOARD_ROUTING_LOG"
-
-# The ledger reader fetches up to this many rows; a deployment log is bounded
-# by the number of requests served, so this is far above any real count.
-_ALL_ROWS_LIMIT = 1_000_000
+LOG_PATH_ENV = "SWITCHBOARD_LOG_FILE"
+DEFAULT_LOG_PATH = Path("server.log")
 
 Clock = Callable[[], float]
 
@@ -133,34 +133,103 @@ th {
 """
 
 
+@dataclass(frozen=True)
+class RequestRecord:
+    """One kept JSON-lines request record.
+
+    Only the fields the dashboard aggregates survive parsing: ``ts``,
+    ``klass``, the chosen model (``chosen_model``, kept as ``model``),
+    ``latency_ms``, ``outcome`` and ``spend_usd``. Request ids and every
+    credential-shaped field are dropped here, never carried forward.
+    """
+
+    ts: float
+    klass: str
+    model: str
+    latency_ms: float
+    outcome: str
+    spend_usd: float
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def parse_request_record(raw: object) -> RequestRecord | None:
+    """Parse one log line's JSON value; ``None`` when the line is skipped.
+
+    A record is kept only when it is a JSON object with a usable
+    ``chosen_model`` (the model the request was routed to) and valid
+    ``ts``, ``klass``, ``latency_ms`` and ``outcome``; ``spend_usd``
+    defaults to ``0.0`` when absent.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    model = raw.get("chosen_model")
+    if not isinstance(model, str) or not model.strip():
+        return None
+    ts = _finite_number(raw.get("ts"))
+    if ts is None:
+        return None
+    klass = raw.get("klass")
+    if not isinstance(klass, str) or klass not in CAPABILITY_CLASSES:
+        return None
+    latency_ms = _finite_number(raw.get("latency_ms"))
+    if latency_ms is None or latency_ms < 0.0:
+        return None
+    outcome = raw.get("outcome")
+    if not isinstance(outcome, str) or outcome not in OUTCOMES:
+        return None
+    spend_usd = _finite_number(raw.get("spend_usd", 0.0))
+    if spend_usd is None or spend_usd < 0.0:
+        return None
+    return RequestRecord(
+        ts=ts,
+        klass=klass,
+        model=model,
+        latency_ms=latency_ms,
+        outcome=outcome,
+        spend_usd=spend_usd,
+    )
+
+
 def resolve_log_path() -> Path:
-    """The routing log path: the env override, else the default location."""
+    """The request-log path: the env override, else ``server.log``."""
     override = os.environ.get(LOG_PATH_ENV)
     if override:
         return Path(override)
     return DEFAULT_LOG_PATH
 
 
-def load_rows(log_path: Path | str | None = None) -> list[Row]:
-    """Read every routing row; a missing or unreadable log yields ``[]``.
+def load_rows(log_path: Path | str | None = None) -> list[RequestRecord]:
+    """Read every kept request record from the JSON-lines log.
 
-    The file is only opened when it exists, so a missing log never creates
-    one. An unreadable or non-ledger file is treated as no rows (the
-    dashboard renders zeros rather than failing).
+    A missing or unreadable file yields ``[]``. Each line is parsed as
+    JSON; blank lines and lines that are not JSON objects, or that fail
+    :func:`parse_request_record`, are skipped.
     """
     path = resolve_log_path() if log_path is None else Path(log_path)
-    if not path.is_file():
-        return []
     try:
-        log = RoutingLog(path)
-    except (OSError, sqlite3.Error):
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return []
-    try:
-        return log.recent(_ALL_ROWS_LIMIT)
-    except (OSError, sqlite3.Error):
-        return []
-    finally:
-        log.close()
+    records: list[RequestRecord] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        record = parse_request_record(raw)
+        if record is not None:
+            records.append(record)
+    return records
 
 
 def _resolve_now(now: Clock | float) -> float:
@@ -194,7 +263,7 @@ def breaker_state_label(
 
 
 def build_dashboard_data(
-    rows: Iterable[Row],
+    records: Iterable[RequestRecord],
     *,
     providers: Sequence[Provider],
     breaker_states: Mapping[str, BreakerState],
@@ -203,29 +272,35 @@ def build_dashboard_data(
     failure_threshold: int = 3,
     cooldown_s: float = 30.0,
 ) -> dict[str, Any]:
-    """Aggregate routing rows into the dashboard snapshot."""
+    """Aggregate request records into the dashboard snapshot."""
     current = _resolve_now(now)
-    row_list = list(rows)
+    record_list = list(records)
 
     cutoff_1h = current - 3600.0
     cutoff_24h = current - 86400.0
-    requests_last_1h = sum(1 for row in row_list if row.ts >= cutoff_1h)
-    requests_last_24h = sum(1 for row in row_list if row.ts >= cutoff_24h)
+    requests_last_1h = sum(1 for record in record_list if record.ts >= cutoff_1h)
+    requests_last_24h = sum(1 for record in record_list if record.ts >= cutoff_24h)
     day_start = current - (current % 86400.0)
-    spend_today = float(sum(row.cost_usd for row in row_list if row.ts >= day_start))
+    spend_today = float(sum(record.spend_usd for record in record_list if record.ts >= day_start))
 
-    model_names: list[str] = [provider.name for provider in providers]
-    for row in row_list:
-        if row.chosen_provider not in model_names:
-            model_names.append(row.chosen_provider)
+    # Models: the configured models (provider order, then model order),
+    # then any model seen in the log.
+    model_names: list[str] = []
+    for provider in providers:
+        for model in provider.models:
+            if model.name not in model_names:
+                model_names.append(model.name)
+    for record in record_list:
+        if record.model not in model_names:
+            model_names.append(record.model)
 
     models: list[dict[str, Any]] = []
     for name in model_names:
-        group = [row for row in row_list if row.chosen_provider == name]
+        group = [record for record in record_list if record.model == name]
         requests = len(group)
         if requests:
-            avg_latency_ms = sum(row.latency_ms for row in group) / requests
-            ok_count = sum(1 for row in group if row.outcome == "ok")
+            avg_latency_ms = sum(record.latency_ms for record in group) / requests
+            ok_count = sum(1 for record in group if record.outcome == "ok")
             success_rate = ok_count / requests
         else:
             avg_latency_ms = 0.0
@@ -241,7 +316,7 @@ def build_dashboard_data(
 
     classes: list[dict[str, Any]] = []
     for klass in sorted(CAPABILITY_CLASSES):
-        count = sum(1 for row in row_list if row.klass == klass)
+        count = sum(1 for record in record_list if record.klass == klass)
         classes.append({"class": klass, "requests": count})
 
     provider_names = list(dict.fromkeys([*(p.name for p in providers), *breaker_states]))
@@ -281,10 +356,10 @@ def collect_dashboard_data(
     failure_threshold: int = 3,
     cooldown_s: float = 30.0,
 ) -> dict[str, Any]:
-    """Load the routing log (if any) and aggregate the snapshot."""
-    rows = load_rows(log_path)
+    """Load the request log (if any) and aggregate the snapshot."""
+    records = load_rows(log_path)
     return build_dashboard_data(
-        rows,
+        records,
         providers=providers,
         breaker_states=breaker_states,
         auth_mode=auth_mode,
