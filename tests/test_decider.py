@@ -191,9 +191,10 @@ def test_fallback_policy_falls_back_to_rules_when_decider_fails() -> None:
 
 
 def test_fallback_policy_falls_back_when_decider_abstains() -> None:
-    # No api_key -> decider abstains; rules policy decides (tiny message -> fast).
+    # No api_key -> decider abstains; rules keep the known class ("text"),
+    # ignoring message_length.
     policy = FallbackPolicy(OpenRouterDecider(DECISION_MODEL))
-    assert policy.decide("text", 1, []) == "fast"
+    assert policy.decide("text", 1, []) == "text"
 
 
 def test_fallback_policy_falls_back_on_unknown_decider_class() -> None:
