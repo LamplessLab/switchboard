@@ -23,8 +23,10 @@ from switchboard.availability import (
     DEFAULT_FAILURE_HALF_LIFE_S,
     DEFAULT_HEALTH_FLOOR,
     AvailabilityError,
+    BreakerState,
     Decision,
     Member,
+    breaker_transition,
     choose,
     decayed_failures,
 )
@@ -66,6 +68,21 @@ class _StubRng:
 # ---------------------------------------------------------------------------
 
 NOW = 1_000.0
+
+
+@pytest.mark.parametrize(
+    ("state", "now", "success", "expected"),
+    [
+        (BreakerState(), 0, False, BreakerState("closed", 1)),
+        (BreakerState("closed", 2), 1, False, BreakerState("open", 3, 1)),
+        (BreakerState("open", 3, 1), 20, None, BreakerState("open", 3, 1)),
+        (BreakerState("open", 3, 1), 31, None, BreakerState("half-open", 3, 1)),
+        (BreakerState("half-open", 3, 1), 32, True, BreakerState()),
+        (BreakerState("half-open", 3, 1), 32, False, BreakerState("open", 4, 32)),
+    ],
+)
+def test_breaker_transitions(state, now, success, expected) -> None:
+    assert breaker_transition(state, now=now, success=success) == expected
 
 
 def test_member_in_cooldown_is_excluded() -> None:

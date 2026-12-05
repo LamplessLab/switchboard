@@ -31,7 +31,14 @@ from switchboard.auth import (
     KeyStore,
     load_store,
 )
-from switchboard.availability import DEFAULT_EPSILON, DEFAULT_HEALTH_FLOOR, Member, choose
+from switchboard.availability import (
+    DEFAULT_EPSILON,
+    DEFAULT_HEALTH_FLOOR,
+    BreakerState,
+    Member,
+    breaker_transition,
+    choose,
+)
 from switchboard.cost import (
     UserSpendError,
     Window,
@@ -69,6 +76,10 @@ class ProxyConfig:
     rng: Rng = None
     env: Mapping[str, str] = field(default_factory=dict)
     timeout_s: float = 30.0
+    timeout_budgets: Mapping[str, float] = field(default_factory=dict)
+    breaker_failure_threshold: int = 3
+    breaker_cooldown_s: float = 30.0
+    breaker_states: dict[str, BreakerState] = field(default_factory=dict, repr=False)
     health_floor: float = DEFAULT_HEALTH_FLOOR
     epsilon: float = DEFAULT_EPSILON
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
@@ -95,6 +106,10 @@ class ProxyConfig:
     def __post_init__(self) -> None:
         if self.rng is None:
             self.rng = _DeterministicRng()
+        if not self.timeout_budgets:
+            self.timeout_budgets = {
+                name: self.timeout_s for name in ("text", "vision", "long", "fast", "default")
+            }
 
 
 def _json_error(message: str, type_: str, code: str | None = None) -> dict[str, Any]:
@@ -212,7 +227,19 @@ def _candidates_for_class(providers: Sequence[Provider], class_name: str) -> lis
 def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candidate:
     class_name = _infer_class(payload)
     requested = _resolve_model_name(payload)
+    now = config.now()
     ranked = _candidates_for_class(config.providers, class_name)
+    available: list[Candidate] = []
+    for candidate in ranked:
+        state = breaker_transition(
+            config.breaker_states.get(candidate.provider, BreakerState()),
+            now=now,
+            failure_threshold=config.breaker_failure_threshold,
+            cooldown_s=config.breaker_cooldown_s,
+        )
+        if state.mode != "open" and not state.probe_in_flight:
+            available.append(candidate)
+    ranked = available
     if requested is not None:
         ranked = [c for c in ranked if c.model.name == requested]
         if not ranked:
@@ -237,6 +264,16 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         raise LookupError("no healthy model available")
     chosen = decision.chosen.candidate
     assert isinstance(chosen, Candidate)
+    state = breaker_transition(
+        config.breaker_states.get(chosen.provider, BreakerState()),
+        now=now,
+        failure_threshold=config.breaker_failure_threshold,
+        cooldown_s=config.breaker_cooldown_s,
+    )
+    if state.mode == "half-open":
+        config.breaker_states[chosen.provider] = BreakerState(
+            state.mode, state.consecutive_failures, state.opened_at, probe_in_flight=True
+        )
     return chosen
 
 
@@ -615,6 +652,15 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             klass = "text"
 
+        timeout = self.config.timeout_budgets.get(klass)
+        if timeout is None or not _is_number(timeout) or float(timeout) <= 0:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                _json_error(f"no timeout budget configured for class {klass!r}", "routing_error"),
+            )
+            self._log_request(klass=klass, outcome="error")
+            return
+
         try:
             candidate = _select_candidate(self.config, payload)
         except RoutingError as exc:
@@ -685,8 +731,15 @@ class _Handler(BaseHTTPRequestHandler):
         forward["stream"] = False
 
         try:
-            status, upstream = self.transport(url, headers, forward, self.config.timeout_s)
+            status, upstream = self.transport(url, headers, forward, float(timeout))
         except Exception as exc:
+            self.config.breaker_states[chosen_provider] = breaker_transition(
+                self.config.breaker_states.get(chosen_provider, BreakerState()),
+                now=self.config.now(),
+                success=False,
+                failure_threshold=self.config.breaker_failure_threshold,
+                cooldown_s=self.config.breaker_cooldown_s,
+            )
             self._send_json(
                 HTTPStatus.BAD_GATEWAY,
                 _json_error(f"upstream request failed: {type(exc).__name__}", "upstream_error"),
@@ -699,6 +752,14 @@ class _Handler(BaseHTTPRequestHandler):
                 spend_usd=projected,
             )
             return
+
+        self.config.breaker_states[chosen_provider] = breaker_transition(
+            self.config.breaker_states.get(chosen_provider, BreakerState()),
+            now=self.config.now(),
+            success=status < 500,
+            failure_threshold=self.config.breaker_failure_threshold,
+            cooldown_s=self.config.breaker_cooldown_s,
+        )
 
         if not isinstance(upstream, dict):
             self._send_json(
