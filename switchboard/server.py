@@ -146,6 +146,7 @@ class ProxyConfig:
     # PLAN 8.2: optional decision model config {model, provider, enabled};
     # ``None`` disables the decision model plug-in.
     decision_model: Mapping[str, object] | None = None
+    decider_model: str = "perplexity/pplx-decider-v1.3:free"
 
     def __post_init__(self) -> None:
         if self.rng is None:

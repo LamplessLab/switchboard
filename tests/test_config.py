@@ -49,6 +49,18 @@ def test_happy_load(tmp_path: Path) -> None:
     assert config.ceiling_usd == 3.0
     assert config.window_s == 3600.0
     assert config.env == AUTH_ENV
+    assert config.decider_model == "perplexity/pplx-decider-v1.3:free"
+
+
+def test_decider_model_can_be_configured(tmp_path: Path) -> None:
+    config = _load(tmp_path, {**VALID, "decider_model": "vendor/model"})
+    assert config.decider_model == "vendor/model"
+
+
+@pytest.mark.parametrize("model", [None, "", "  ", 3])
+def test_decider_model_must_be_non_empty_slug(tmp_path: Path, model: object) -> None:
+    with pytest.raises(ValidationError, match="decider_model must be a non-empty model slug"):
+        _load(tmp_path, {**VALID, "decider_model": model})
 
 
 def test_class_timeout_budgets_and_breaker_config_load(tmp_path: Path) -> None:

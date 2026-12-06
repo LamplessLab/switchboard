@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 
 from switchboard.decider_probe import COMPLETIONS_URL, classify_status, probe
+from switchboard.scripts.probe_decider_model import configured_model, main
 
 
 @pytest.mark.parametrize(
@@ -36,3 +38,44 @@ def test_probe_maps_transport_errors_and_missing_key_to_other() -> None:
 
     assert probe("test-key", transport=broken) == "other"
     assert probe("") == "other"
+
+
+def test_configured_model_reads_decider_slug(tmp_path: Any) -> None:
+    config = tmp_path / "switchboard.yaml"
+    config.write_text("decider_model: vendor/model\n", encoding="utf-8")
+    assert configured_model(config) == "vendor/model"
+
+
+def test_cron_entrypoint_emits_structured_json(
+    monkeypatch: Any, tmp_path: Any, capsys: Any
+) -> None:
+    config = tmp_path / "switchboard.yaml"
+    config.write_text("decider_model: vendor/model\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "switchboard.scripts.probe_decider_model.probe",
+        lambda model, api_key, timeout: (True, 17, None),
+    )
+
+    assert main(["--config", str(config)]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["model"] == "vendor/model"
+    assert record["ok"] is True
+    assert record["latency_ms"] == 17
+    assert record["error_class"] is None
+    assert record["ts"]
+
+
+def test_cron_entrypoint_exits_nonzero_when_probe_fails(
+    monkeypatch: Any, tmp_path: Any, capsys: Any
+) -> None:
+    config = tmp_path / "switchboard.yaml"
+    config.write_text("decider_model: vendor/model\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "switchboard.scripts.probe_decider_model.probe",
+        lambda model, api_key, timeout: (False, 8, "HTTP402"),
+    )
+
+    assert main(["--config", str(config)]) == 1
+    assert json.loads(capsys.readouterr().out)["error_class"] == "HTTP402"
