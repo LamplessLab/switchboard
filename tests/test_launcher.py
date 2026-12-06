@@ -65,6 +65,8 @@ def test_serve_cli_runs_launcher_and_closes_server(
         return FakeServer()
 
     monkeypatch.setattr(launcher, "make_server", fake_make_server)
+    monkeypatch.setattr(launcher, "probe_models", lambda _plan: [])
+    monkeypatch.setattr(launcher, "_write_catalog_report", lambda *_args: None)
 
     assert main(["serve", "--config", str(path)]) == 0
     assert calls[0] == ("127.0.0.1", 8000)
