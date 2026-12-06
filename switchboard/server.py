@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, cast
 from urllib import error as urlerror
 from urllib import request as urlrequest
@@ -51,7 +52,7 @@ from switchboard.cost import (
     gate,
     user_gate,
 )
-from switchboard.dashboard import collect_dashboard_data, render_dashboard_html
+from switchboard.dashboard import collect_dashboard_data, load_rows, render_dashboard_html
 from switchboard.logging import default_logger
 from switchboard.price_overrides import (
     effective_sheet,
@@ -90,6 +91,63 @@ def latency_percentiles(samples: Sequence[float]) -> dict[str, float | int]:
         return float(ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower))
 
     return {"p50": percentile(0.5), "p95": percentile(0.95), "n": len(ordered)}
+
+
+def _health_label(ok: int, total: int) -> str:
+    """Map a request log's success ratio to a health label.
+
+    ``healthy`` when every logged request succeeded, ``degraded`` when some
+    failed, ``unknown`` when nothing has been logged for the model yet.
+    """
+    if total <= 0:
+        return "unknown"
+    return "healthy" if ok == total else "degraded"
+
+
+def model_health_over_log(
+    providers: Sequence[Provider], log_path: Path | str | None = None
+) -> list[dict[str, Any]]:
+    """Per-model health and latency percentiles computed over the request log.
+
+    Reads the JSON-lines request log (the same ``server.log`` the dashboard
+    reads, resolved from ``SWITCHBOARD_LOG_FILE`` when ``log_path`` is omitted)
+    and groups kept records by the model the request was routed to. Each entry
+    reports the configured provider, the observed request count, success rate,
+    latency percentiles (:func:`latency_percentiles`) and a ``health`` label
+    derived from the success ratio. Models are listed in pool order; a model
+    with no log records is reported as ``unknown`` with zeroed counters so the
+    surface is stable across restarts. A missing or unreadable log yields the
+    zeroed view for every configured model.
+    """
+    rows = load_rows(log_path)
+    by_model: dict[str, list[Any]] = {}
+    for record in rows:
+        by_model.setdefault(record.model, []).append(record)
+
+    seen: set[str] = set()
+    health: list[dict[str, Any]] = []
+    for provider in providers:
+        for model in provider.models:
+            name = model.name
+            if name in seen:
+                continue
+            seen.add(name)
+            group = by_model.get(name, [])
+            total = len(group)
+            ok = sum(1 for record in group if record.outcome == "ok")
+            samples = [record.latency_ms for record in group]
+            percentiles = latency_percentiles(samples)
+            health.append(
+                {
+                    "model": name,
+                    "provider": provider.name,
+                    "requests": total,
+                    "success_rate": (ok / total) if total else 0.0,
+                    "health": _health_label(ok, total),
+                    "latency_ms": percentiles,
+                }
+            )
+    return health
 
 
 class _DeterministicRng:
@@ -919,6 +977,10 @@ class _Handler(BaseHTTPRequestHandler):
                         for name, samples in self.config.latency_windows.items()
                         if samples
                     },
+                    # Per-model health + latency percentiles over the request
+                    # log (server.log). Survives restarts, unlike the in-memory
+                    # latency_ms window above, so uptime monitors see history.
+                    "models": model_health_over_log(self.config.providers),
                 },
             )
             self._log_request(klass="text", outcome="ok")
