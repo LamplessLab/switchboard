@@ -12,13 +12,27 @@ from switchboard.server import ProxyConfig, ProxyServer, make_server
 
 
 def serve(config_path: Path | str, *, host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Validate configuration before opening the proxy listener."""
+    """Open the proxy listener immediately and probe the catalog in background."""
     config = load_config(config_path)
-    results = probe_models(build_probe_plan(config.providers))
+    server = make_server((host, port), config)
+    probe_thread = threading.Thread(target=_probe_and_quarantine, args=(config,), daemon=True)
+    probe_thread.start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def _probe_and_quarantine(config: ProxyConfig) -> None:
+    """Probe after bind, then atomically update providers for later requests."""
+    providers_before_probe = config.providers
+    results = probe_models(build_probe_plan(providers_before_probe))
     quarantined = quarantine_plan(results)
     if quarantined:
         providers = []
-        for provider in config.providers:
+        for provider in providers_before_probe:
             models = tuple(
                 model
                 for model in provider.models
@@ -31,13 +45,6 @@ def serve(config_path: Path | str, *, host: str = "127.0.0.1", port: int = 8000)
         if providers:
             config.providers = tuple(providers)
     _write_catalog_report(results, Path("data/catalog_probe.json"))
-    server = make_server((host, port), config)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
 
 
 def _write_catalog_report(results: list[dict[str, object]], path: Path) -> None:
@@ -45,7 +52,16 @@ def _write_catalog_report(results: list[dict[str, object]], path: Path) -> None:
     import json
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    report = [
+        {
+            "provider": result["provider"],
+            "model": result["model"],
+            "status": result["status"],
+            "reason": result["reason"],
+        }
+        for result in results
+    ]
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def start_server(config: ProxyConfig, *, host: str = "127.0.0.1", port: int = 0) -> ProxyServer:
