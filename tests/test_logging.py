@@ -303,6 +303,57 @@ def test_emit_rejects_credential_shaped_request_id() -> None:
     assert lines == []
 
 
+def test_emit_records_upstream_error_context() -> None:
+    """Error records carry upstream_status + a one-line error_body snippet."""
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append)
+    logger.emit(
+        "req-err",
+        klass="text",
+        outcome="error",
+        chosen_provider="bravo",
+        chosen_model="cheap-model",
+        upstream_status=502,
+        error_body={
+            "error": {"message": "upstream truncated\nmid-stream", "type": "upstream_error"}
+        },
+    )
+    record = json.loads(lines[0])
+    assert record["outcome"] == "error"
+    assert record["upstream_status"] == 502
+    # newlines collapse so the JSONL record stays one physical line
+    assert "\n" not in record["error_body"]
+    assert "upstream truncated" in record["error_body"]
+    assert "mid-stream" in record["error_body"]
+
+
+def test_emit_omits_error_context_for_ok_records() -> None:
+    """ok records never carry upstream_status/error_body (RECORD_KEYS stays exact)."""
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append)
+    logger.emit("req-ok", klass="text", outcome="ok", upstream_status=200, error_body="ignored")
+    record = json.loads(lines[0])
+    assert set(record) == RECORD_KEYS
+    assert "upstream_status" not in record
+    assert "error_body" not in record
+
+
+def test_emit_rejects_out_of_range_upstream_status() -> None:
+    logger = RequestLogger()
+    with pytest.raises(LoggingError):
+        logger.emit("rid", klass="text", outcome="error", upstream_status=99)
+    with pytest.raises(LoggingError):
+        logger.emit("rid", klass="text", outcome="error", upstream_status=600)
+
+
+def test_emit_truncates_long_error_body() -> None:
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append)
+    logger.emit("rid", klass="text", outcome="error", error_body="x" * 5000)
+    record = json.loads(lines[0])
+    assert len(record["error_body"]) == 500
+
+
 def test_emit_records_token_counts() -> None:
     """Route-log records carry tokens_in/tokens_out (dashboard tally)."""
     lines: list[str] = []

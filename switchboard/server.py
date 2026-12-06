@@ -722,6 +722,24 @@ def _extract_sse_usage(raw: bytes, fallback_in: int, fallback_out: int) -> tuple
     return tok_in, tok_out
 
 
+def _upstream_error_body(upstream: object) -> object:
+    """The upstream error body to echo into the route log, or ``None``.
+
+    For a dict upstream the ``error`` member is preferred (its message/type is
+    the upstream's own error class); the whole dict is the fallback. For a
+    bytes upstream (a relayed SSE stream that failed) the raw bytes are
+    decoded so a mid-stream truncation is still diagnosable. Credential-shaped
+    values are never expected here — the upstream body is provider output, and
+    the logger re-checks the finished record before writing.
+    """
+    if isinstance(upstream, dict):
+        error = upstream.get("error")
+        return error if error is not None else upstream
+    if isinstance(upstream, bytes):
+        return upstream.decode("utf-8", "replace")
+    return None
+
+
 def _normalize_upstream_response(payload: dict[str, Any], model_name: str) -> dict[str, Any]:
     # Ensure minimal OpenAI-shaped response fields exist.
     out = dict(payload)
@@ -805,6 +823,8 @@ class _Handler(BaseHTTPRequestHandler):
         tokens_in: int = 0,
         tokens_out: int = 0,
         stream: bool = False,
+        upstream_status: int | None = None,
+        error_body: object = None,
     ) -> None:
         if self._request_id is None:
             return
@@ -818,6 +838,8 @@ class _Handler(BaseHTTPRequestHandler):
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             stream=stream,
+            upstream_status=upstream_status,
+            error_body=error_body,
         )
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -1526,15 +1548,18 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                 self._send_stream_bytes(upstream)
                 tok_in, tok_out = _extract_sse_usage(upstream, tokens_in, tokens_out)
+                stream_outcome = "ok" if status < 400 else "error"
                 self._log_request(
                     klass=klass,
-                    outcome="ok" if status < 400 else "error",
+                    outcome=stream_outcome,
                     chosen_provider=chosen_provider,
                     chosen_model=chosen_model,
                     spend_usd=projected,
                     tokens_in=tok_in,
                     tokens_out=tok_out,
                     stream=True,
+                    upstream_status=status if stream_outcome == "error" else None,
+                    error_body=_upstream_error_body(upstream),
                 )
                 return
             if not isinstance(upstream, dict):
@@ -1589,6 +1614,10 @@ class _Handler(BaseHTTPRequestHandler):
         # Every candidate failed or was breaker-skipped.
         if "error" not in last_upstream:
             last_upstream = _json_error(str(last_upstream), "upstream_error")
+        # Capture the upstream's own error body before wrapping so the route
+        # log records the real upstream status + error class, not the
+        # client-facing wrapper.
+        error_body = _upstream_error_body(last_upstream)
         # Wrap the terminal error so clients (Hermes) recognise it as an
         # upstream failure, not a switchboard-side rate limit.  The
         # OpenRouter-compatible metadata shape lets the error classifier
@@ -1607,6 +1636,8 @@ class _Handler(BaseHTTPRequestHandler):
             chosen_model=chosen_model,
             spend_usd=projected,
             stream=bool(payload.get("stream")),
+            upstream_status=last_status,
+            error_body=error_body,
         )
         return
 

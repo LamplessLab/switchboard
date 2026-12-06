@@ -2,7 +2,10 @@
 
 One JSON object per line, written to the sink (stderr by default). Every record
 carries ``request_id``, ``ts``, ``klass``, ``chosen_provider``,
-``chosen_model``, ``latency_ms``, ``outcome`` and ``spend_usd``. The logger
+``chosen_model``, ``latency_ms``, ``outcome`` and ``spend_usd``. Error records
+additionally carry ``upstream_status`` (the upstream HTTP status) and
+``error_body`` (a one-line snippet of the upstream error body) so an upstream
+failure or stream truncation is diagnosable from the ledger alone. The logger
 fails closed on credential material: a field name that looks like auth (``token``,
 ``api_key``, ``authorization``, ...), or a value shaped like an auth header
 (``Bearer ...``), is rejected before the line is written.
@@ -48,6 +51,27 @@ _CREDENTIAL_TOKENS = frozenset(
 
 # A value shaped like an HTTP auth header.
 _BEARER = re.compile(r"^(bearer|basic|token)\s+\S+", re.IGNORECASE)
+
+# Max characters of an upstream error body echoed into the route log. Enough
+# to read the upstream's error class/message, small enough that a chatty body
+# cannot bloat the JSONL ledger.
+_ERROR_BODY_SNIPPET = 500
+
+
+def _error_snippet(body: object) -> str | None:
+    """One-line, length-capped snippet of an upstream error body.
+
+    Newlines collapse to spaces so the JSONL record stays one physical line,
+    and the result is capped at :data:`_ERROR_BODY_SNIPPET` characters. Returns
+    ``None`` for an empty/blank body so the field is omitted entirely.
+    """
+    if body is None:
+        return None
+    text = body if isinstance(body, str) else json.dumps(body, default=str)
+    text = " ".join(text.split())
+    if not text:
+        return None
+    return text[:_ERROR_BODY_SNIPPET]
 
 
 class LoggingError(ValueError):
@@ -194,6 +218,8 @@ class RequestLogger:
         tokens_in: int = 0,
         tokens_out: int = 0,
         stream: bool = False,
+        upstream_status: int | None = None,
+        error_body: object = None,
     ) -> None:
         """Write one record for ``request_id``.
 
@@ -201,8 +227,12 @@ class RequestLogger:
         ``chosen_provider``, ``chosen_model``, ``latency_ms``, ``outcome``,
         ``spend_usd``, the token counts ``tokens_in``/``tokens_out``
         (0 when unknown — e.g. pre-token-logging records), and ``stream``
-        (whether the request was an SSE stream). Credential-looking
-        names or values raise :class:`LoggingError` and nothing is written.
+        (whether the request was an SSE stream). For ``outcome="error"``
+        records, ``upstream_status`` (the upstream HTTP status) and
+        ``error_body`` (a one-line, length-capped snippet of the upstream
+        error body) are added so a stream truncation or upstream failure is
+        diagnosable from the ledger alone. Credential-looking names or values
+        raise :class:`LoggingError` and nothing is written.
         """
         request_id = _require_text(request_id, "request_id")
         if not isinstance(klass, str) or klass not in CAPABILITY_CLASSES:
@@ -226,6 +256,23 @@ class RequestLogger:
         tokens_in_value = _require_nonneg_int(tokens_in, "tokens_in")
         tokens_out_value = _require_nonneg_int(tokens_out, "tokens_out")
 
+        # Upstream status + error body snippet: only meaningful (and only
+        # stored) for error records. A status outside the HTTP range is a bug,
+        # not a value to persist.
+        status_value: int | None = None
+        if upstream_status is not None:
+            if isinstance(upstream_status, bool) or not isinstance(upstream_status, int):
+                raise LoggingError(
+                    f"upstream_status must be an integer HTTP status, got {upstream_status!r}"
+                )
+            if not 100 <= upstream_status <= 599:
+                raise LoggingError(
+                    "upstream_status must be a valid HTTP status (100-599), got "
+                    f"{upstream_status!r}"
+                )
+            status_value = upstream_status
+        snippet_value = _error_snippet(error_body) if outcome == "error" else None
+
         record: dict[str, Any] = {
             "request_id": request_id,
             "ts": ts_value,
@@ -239,6 +286,10 @@ class RequestLogger:
             "tokens_out": tokens_out_value,
             "stream": bool(stream),
         }
+        if status_value is not None:
+            record["upstream_status"] = status_value
+        if snippet_value is not None:
+            record["error_body"] = snippet_value
         for key, value in record.items():
             found = _credential_field(key, value)
             if found is not None:
