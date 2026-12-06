@@ -31,7 +31,15 @@ def run(config_path: Path, out_path: Path, timeout_s: float) -> int:
     results = probe_models(plan, timeout_s=timeout_s)
     quarantine = quarantine_plan(results)
 
-    report = results
+    report = [
+        {
+            "provider": result["provider"],
+            "model": result["model"],
+            "status": result["status"],
+            "reason": result["reason"],
+        }
+        for result in results
+    ]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

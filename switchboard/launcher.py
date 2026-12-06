@@ -26,9 +26,10 @@ def serve(config_path: Path | str, *, host: str = "127.0.0.1", port: int = 8000)
             )
             if models:
                 providers.append(replace(provider, models=models))
-        if not providers:
-            raise RuntimeError("catalog probe quarantined every configured model")
-        config.providers = tuple(providers)
+        # Keep serving with the configured catalog if every probe failed.
+        # Quarantine is only useful when at least one healthy model remains.
+        if providers:
+            config.providers = tuple(providers)
     _write_catalog_report(results, Path("data/catalog_probe.json"))
     server = make_server((host, port), config)
     try:
