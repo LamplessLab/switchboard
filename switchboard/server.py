@@ -263,15 +263,9 @@ def _infer_class(payload: Mapping[str, Any]) -> str:
 
 
 def _resolve_model_name(payload: Mapping[str, Any]) -> str | None:
-    model = payload.get("model")
-    if model is None:
-        return None
-    if not isinstance(model, str) or not model.strip():
-        raise ValueError("model must be a non-empty string")
-    name = model.strip()
-    if name.lower() == "auto":
-        return None
-    return name
+    # Only auto is supported — ignore any explicit model name the client sends.
+    # Router always selects via ranking (ε-greedy free-tier, Thompson paid).
+    return None
 
 
 def _provider_for_model(providers: Sequence[Provider], model_name: str) -> Candidate | None:

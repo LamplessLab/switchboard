@@ -335,70 +335,112 @@ def test_explicit_model_name_ignored_auto_routes_by_class() -> None:
         server.server_close()
 
 
-def test_requested_model_behind_open_breaker_says_so() -> None:
-    # A model that DOES satisfy the class but whose provider breaker is
-    # open must report the breaker — never claim a capability mismatch
-    # (that lie sends operators hunting in the wrong place).
-    transport = FakeTransport(
-        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 8
+def test_auto_failover_when_top_ranked_provider_trips_breaker() -> None:
+    # Auto-only routing: the top-ranked model (pricey-model/alpha) is tried
+    # first on every request. After its breaker trips, later requests must
+    # fail over to the next candidate (cheap-model/bravo) instead of 503ing
+    # on a model name the client never pinned — any name routes to auto.
+    pool = [
+        Provider(
+            name="alpha",
+            kind="remote",
+            base_url="https://alpha.example/v1",
+            models=(Model("pricey-model", frozenset({"text", "vision", "long"}), rank=50),),
+            cost_tier="premium",
+            key_env="ALPHA_KEY",
+        ),
+        Provider(
+            name="bravo",
+            kind="remote",
+            base_url="https://bravo.example/v1",
+            models=(Model("cheap-model", frozenset({"text", "fast"}), rank=10),),
+            cost_tier="premium",
+            key_env="BRAVO_KEY",
+        ),
+    ]
+    bad = (502, {"error": {"message": "bad gateway", "type": "upstream_error"}})
+    ok = (200, {"id": "x", "object": "chat.completion", "choices": [], "usage": {}})
+    transport = FakeTransport([bad, ok, bad, ok, bad, ok, ok, ok])
+    server, base = _start_server(
+        providers=pool, transport=transport, breaker_failure_threshold=3
     )
-    server, base = _start_server(transport=transport)
     try:
-        # Trip alpha's breaker: each request failovers alpha once.
+        statuses = []
         for _ in range(4):
             status, _payload = _request(
                 "POST",
                 f"{base}/v1/chat/completions",
-                {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
-            assert status >= 400
-        status, payload = _request(
-            "POST",
-            f"{base}/v1/chat/completions",
-            {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
-        )
-        assert status == 503
-        assert payload["error"]["type"] == "routing_error"
-        assert "temporarily unavailable" in payload["error"]["message"]
-        assert "breaker open" in payload["error"]["message"]
-        assert "alpha" in payload["error"]["message"]
+            statuses.append(status)
+        assert statuses == [200, 200, 200, 200]
+        # Alpha served the first 3 requests, then its breaker opened and it
+        # was dropped from the ranking; bravo served every request and the
+        # last one alone.
+        alpha_url = "https://alpha.example/v1/chat/completions"
+        bravo_url = "https://bravo.example/v1/chat/completions"
+        assert sum(1 for c in transport.calls if c.url == alpha_url) == 3
+        assert sum(1 for c in transport.calls if c.url == bravo_url) == 4
+        assert transport.calls[-1].url == bravo_url
+        assert transport.calls[-1].body["model"] == "cheap-model"
+        assert server.proxy_config.breaker_states["alpha"].mode == "open"
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_breaker_recovers_after_cooldown() -> None:
-    # An open breaker must not be a death sentence: once cooldown elapses the
-    # provider is probed again, a success closes the breaker, and the model is
-    # routable. (Frozen clocks made this unreachable in production.)
+def test_auto_breaker_recovers_after_cooldown() -> None:
+    # An open breaker is not a death sentence: once cooldown elapses the
+    # top-ranked auto candidate is probed again, a success closes the
+    # breaker, and the model is routable under auto routing.
+    pool = [
+        Provider(
+            name="alpha",
+            kind="remote",
+            base_url="https://alpha.example/v1",
+            models=(Model("pricey-model", frozenset({"text", "vision", "long"}), rank=50),),
+            cost_tier="premium",
+            key_env="ALPHA_KEY",
+        ),
+        Provider(
+            name="bravo",
+            kind="remote",
+            base_url="https://bravo.example/v1",
+            models=(Model("cheap-model", frozenset({"text", "fast"}), rank=10),),
+            cost_tier="premium",
+            key_env="BRAVO_KEY",
+        ),
+    ]
+    bad = (502, {"error": {"message": "bad gateway", "type": "upstream_error"}})
+    ok = (200, {"id": "x", "object": "chat.completion", "choices": [], "usage": {}})
+    transport = FakeTransport([bad, ok, bad, ok, bad, ok, ok])
     clock = [1000.0]
-    transport = FakeTransport(
-        [(502, {"error": {"message": "bad gateway", "type": "upstream_error"}})] * 12
+    server, base = _start_server(
+        providers=pool,
+        transport=transport,
+        now=lambda: clock[0],
+        breaker_failure_threshold=3,
     )
-    server, base = _start_server(transport=transport, now=lambda: clock[0])
     try:
-        # Each request fails over alpha→bravo (both 502); three alpha
-        # failures open alpha's breaker.
         for _ in range(3):
             status, _payload = _request(
                 "POST",
                 f"{base}/v1/chat/completions",
-                {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
-            assert status >= 400
-        status, payload = _request("GET", f"{base}/health")
-        assert payload["breakers"]["alpha"] == "open"
+            assert status == 200
+        assert server.proxy_config.breaker_states["alpha"].mode == "open"
 
-        # Cooldown (30s default) elapses and the upstream recovers; the next
-        # request must probe alpha again, succeed, and close the breaker.
+        # Cooldown (30s default) elapses; the next request probes alpha
+        # again and a success closes the breaker.
         clock[0] += 100.0
-        transport.responses = [(200, {"id": "x", "choices": [], "usage": {}})]
-        status, payload = _request(
+        status, _payload = _request(
             "POST",
             f"{base}/v1/chat/completions",
-            {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert status == 200
+        assert transport.calls[-1].url == "https://alpha.example/v1/chat/completions"
         status, payload = _request("GET", f"{base}/health")
         assert payload["breakers"]["alpha"] == "closed"
     finally:
