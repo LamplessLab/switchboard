@@ -68,6 +68,24 @@ Clock = Callable[[], float]
 Rng = Any  # object with random() -> float, like random.Random
 LATENCY_WINDOW_SIZE = 100
 
+
+class _SSEStream:
+    """A live SSE response body, consumed incrementally by the proxy handler."""
+
+    def __init__(self, response: Any):
+        self.response = response
+
+    def __iter__(self):
+        while True:
+            read = getattr(self.response, "read1", self.response.read)
+            chunk = read(8192)
+            if not chunk:
+                return
+            yield chunk
+
+    def close(self) -> None:
+        self.response.close()
+
 # Capacity-shaped 4xx: upstream too busy, request too large for that model.
 # These are retryable against a different ranked candidate; a genuine
 # client error (auth, bad payload) still passes through untouched.
@@ -640,12 +658,13 @@ def _http_transport(
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
-        with urlrequest.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            # Streaming path: relay upstream SSE bytes untouched — never
-            # JSON-parse a chunked SSE body (that produced the
-            # "empty stream with no finish_reason" failures).
-            if body.get("stream"):
-                return resp.status, resp.read()
+        resp = urlrequest.urlopen(req, timeout=timeout)  # noqa: S310
+        # Streaming path: keep the response open until the handler has
+        # consumed it. Non-SSE bodies keep the buffered JSON behavior.
+        response_headers = getattr(resp, "headers", {})
+        if body.get("stream") and "text/event-stream" in response_headers.get("Content-Type", "").lower():
+            return resp.status, _SSEStream(resp)
+        with resp:
             payload = json.loads(resp.read().decode("utf-8"))
             if not isinstance(payload, dict):
                 return resp.status, {
@@ -834,6 +853,25 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("X-Request-ID", self._request_id)
         self.end_headers()
         self.wfile.write(raw)
+
+    def _send_sse_stream(self, stream: _SSEStream) -> bytes:
+        """Send SSE chunks as read and collect them for usage accounting."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        if self._request_id is not None:
+            self.send_header("X-Request-ID", self._request_id)
+        self.end_headers()
+        chunks = []
+        try:
+            for chunk in stream:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                chunks.append(chunk)
+        finally:
+            stream.close()
+        return b"".join(chunks)
 
     def _record_latency(self, candidate: Candidate, latency_ms: float) -> None:
         key = _model_breaker_key(candidate)
@@ -1381,7 +1419,7 @@ class _Handler(BaseHTTPRequestHandler):
             # once bytes flow, a mid-stream upstream error is the
             # upstream's problem (clients see truncated SSE, breakers
             # record the outcome).
-            if isinstance(upstream, bytes):
+            if isinstance(upstream, (_SSEStream, bytes)):
                 self.config.breaker_states[chosen_provider] = breaker_transition(
                     self.config.breaker_states.get(chosen_provider, BreakerState()),
                     now=self.config.now(),
@@ -1406,8 +1444,12 @@ class _Handler(BaseHTTPRequestHandler):
                         },
                         now=self.config.now(),
                     )
-                self._send_stream_bytes(upstream)
-                tok_in, tok_out = _extract_sse_usage(upstream, tokens_in, tokens_out)
+                raw_stream = (
+                    self._send_sse_stream(upstream) if isinstance(upstream, _SSEStream) else upstream
+                )
+                if isinstance(upstream, bytes):
+                    self._send_stream_bytes(upstream)
+                tok_in, tok_out = _extract_sse_usage(raw_stream, tokens_in, tokens_out)
                 self._log_request(
                     klass=klass,
                     outcome="ok" if status < 400 else "error",

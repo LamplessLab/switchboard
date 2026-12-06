@@ -28,6 +28,33 @@ class _FakeResponse:
         return None
 
 
+class _ChunkedResponse(_FakeResponse):
+    headers = {"Content-Type": "text/event-stream"}
+
+    def __init__(self) -> None:
+        self.chunks = iter(
+            [b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n', b"data: [DONE]\n\n", b""]
+        )
+
+    def read1(self, _size: int) -> bytes:
+        return next(self.chunks)
+
+
+def test_stream_sse_transport_yields_chunks_incrementally(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = _ChunkedResponse()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+    status, stream = _http_transport(
+        "http://upstream/v1/chat/completions", {}, {"model": "m", "stream": True}, 1.0
+    )
+    assert status == 200
+    # Transport returns before body consumption; each upstream chunk, including
+    # the terminal marker, remains a separate yielded item.
+    chunks = iter(stream)
+    assert next(chunks).endswith(b"\n\n")
+    assert next(chunks) == b"data: [DONE]\n\n"
+    assert list(chunks) == []
+
+
 def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     captured: dict[str, object] = {}
 
