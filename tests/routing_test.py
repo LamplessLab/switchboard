@@ -184,3 +184,34 @@ def test_rank_candidates_does_not_mutate_the_pool() -> None:
     rank_candidates(POOL, frozenset({"text"}))
     after = [(provider.name, [model.name for model in provider.models]) for provider in POOL]
     assert before == after
+
+
+def test_rank_orders_candidates_within_tier() -> None:
+    # Within a cost tier, the highest-rank (most capable) model must come
+    # first so a small specialist like Bolt acts as the tier's fallback.
+    models = (
+        Model("bolt", frozenset({"text"}), rank=10),
+        Model("super", frozenset({"text"}), rank=95),
+        Model("mid", frozenset({"text"}), rank=50),
+    )
+    prov = Provider(
+        name="f", kind="remote", base_url="https://f.example/v1",
+        models=models, cost_tier="free",
+    )
+    names = _names(rank_candidates([prov], frozenset({"text"})))
+    assert names == ["super", "mid", "bolt"]
+
+
+def test_rank_default_zero_keeps_legacy_order() -> None:
+    # Models without a rank all score 0; the legacy (provider, model) tie-break
+    # must still apply unchanged.
+    models = (
+        Model("b-model", frozenset({"text"})),
+        Model("a-model", frozenset({"text"})),
+    )
+    prov = Provider(
+        name="f", kind="remote", base_url="https://f.example/v1",
+        models=models, cost_tier="free",
+    )
+    names = _names(rank_candidates([prov], frozenset({"text"})))
+    assert names == ["a-model", "b-model"]

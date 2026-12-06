@@ -396,18 +396,26 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
     if not ranked:
         raise LookupError(f"no model available for class {class_name!r}")
 
-    # availability choice over ranked candidates
-    members = [Member(candidate=c) for c in ranked]
-    decision = choose(
-        members,
-        now=config.now,
-        rng=config.rng,
-        health_floor=config.health_floor,
-        epsilon=config.epsilon,
-    )
-    if decision.chosen is None:
-        raise LookupError("no healthy model available")
-    chosen = decision.chosen.candidate
+    # Free-tier preference: among the healthy candidates, deterministically pick
+    # the most capable FREE model first (rank order). A small specialist model
+    # like NVIDIA Bolt sits at the back of the free tier, so it is only used
+    # when every more-capable free model is down or absent. The decision model
+    # is only consulted when no free candidate is available.
+    free_candidates = [c for c in ranked if c.cost_tier == "free"]
+    if free_candidates:
+        chosen = free_candidates[0]
+    else:
+        members = [Member(candidate=c) for c in ranked]
+        decision = choose(
+            members,
+            now=config.now,
+            rng=config.rng,
+            health_floor=config.health_floor,
+            epsilon=config.epsilon,
+        )
+        if decision.chosen is None:
+            raise LookupError("no healthy model available")
+        chosen = decision.chosen.candidate
     assert isinstance(chosen, Candidate)
     state = breaker_transition(
         config.breaker_states.get(chosen.provider, BreakerState()),

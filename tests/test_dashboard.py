@@ -313,7 +313,7 @@ def test_render_dashboard_html_contract() -> None:
     assert html.startswith("<!DOCTYPE html>")
     assert "<style>" in html and "</style>" in html
     assert "<script>" in html and "</script>" in html
-    assert '<meta http-equiv="refresh" content="10">' in html
+    assert 'id="refresh-btn"' in html
     assert 'id="req-1h">2<' in html
     assert 'id="req-24h">2<' in html
     # Charts render client-side from the embedded data blob.
@@ -324,7 +324,7 @@ def test_render_dashboard_html_contract() -> None:
     assert '"m1"' in html and '"m2"' in html
     assert '<span class="k">text</span><span class="v">3</span>' in html
     assert '<span class="k">vision</span><span class="v">1</span>' in html
-    assert 'id="spend-today">0.0300 USD<' in html
+    assert 'id="spend-today">0.0300<' in html
     assert 'id="auth-mode">bearer<' in html
     # Hourly time series drives the line chart and sparklines.
     assert '"series_24h"' in html
@@ -417,13 +417,12 @@ def test_dashboard_html_and_stats_match_log_data(
         assert status == 200
         assert "text/html" in headers.get("content-type", "")
         assert 'id="req-1h">2<' in html_body
-        assert 'id="spend-today">0.0300 USD<' in html_body
+        assert 'id="spend-today">0.0300<' in html_body
         # Client-side chart containers present; rows are drawn from the JSON blob.
         assert 'id="line-chart"' in html_body
         assert 'id="donut"' in html_body
         assert "m1" in html_body
-        assert 'http-equiv="refresh"' in html_body
-        assert 'content="10"' in html_body
+        assert 'id="refresh-btn"' in html_body
         assert "<link" not in html_body and "src=" not in html_body
         assert TOKEN not in html_body
 
@@ -463,7 +462,7 @@ def test_dashboard_missing_log_renders_zeros_over_http(
         assert data["spend_today"] == 0.0
         status, _, body = _get(f"{url}/dashboard", auth=TOKEN)
         assert status == 200
-        assert 'id="spend-today">0.0000 USD<' in body
+        assert 'id="spend-today">0.0000<' in body
     finally:
         server.shutdown()
         server.server_close()

@@ -41,7 +41,7 @@ COST_TIERS = ("free", "cheap", "mid", "premium")
 _PROVIDER_FIELDS = frozenset(
     {"name", "kind", "base_url", "models", "cost_tier", "key_env", "api_key"}
 )
-_MODEL_FIELDS = frozenset({"name", "capabilities", "context_window"})
+_MODEL_FIELDS = frozenset({"name", "capabilities", "context_window", "rank"})
 _REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env", "api_key"}
 
 
@@ -88,11 +88,19 @@ def _is_str(value: object) -> bool:
 
 @dataclass(frozen=True)
 class Model:
-    """One model a provider serves, with the classes it can satisfy."""
+    """One model a provider serves, with the classes it can satisfy.
+
+    ``rank`` is the operator-set capability score (higher = more capable,
+    default 0). Routing orders candidates within a cost tier by rank
+    descending, so the most capable free model is tried first and a small
+    specialist model (e.g. NVIDIA's Bolt) naturally falls to the back of its
+    tier — the last-resort free fallback.
+    """
 
     name: str
     capabilities: frozenset[str] = frozenset({"default"})
     context_window: int | None = None
+    rank: int = 0
 
     def __post_init__(self) -> None:
         if not _is_str(self.name):
@@ -118,6 +126,15 @@ class Model:
             raise ValidationError(
                 f"model {self.name!r}: context_window must be a positive integer, "
                 f"got {self.context_window!r}"
+            )
+        if (
+            not isinstance(self.rank, int)
+            or isinstance(self.rank, bool)
+            or self.rank < 0
+        ):
+            raise ValidationError(
+                f"model {self.name!r}: rank must be a non-negative integer, "
+                f"got {self.rank!r}"
             )
 
     def has(self, capability: str) -> bool:
@@ -228,7 +245,12 @@ def _parse_model(raw: object, where: str) -> Model:
                 f"{where}: 'context_window' must be a positive integer, got {ctx_raw!r}"
             )
         context_window = ctx_raw
-    return Model(name, frozenset(caps), context_window=context_window)
+    rank_raw = raw.get("rank", 0)
+    if not isinstance(rank_raw, int) or isinstance(rank_raw, bool) or rank_raw < 0:
+        raise ValidationError(
+            f"{where}: 'rank' must be a non-negative integer, got {rank_raw!r}"
+        )
+    return Model(name, frozenset(caps), context_window=context_window, rank=rank_raw)
 
 
 def _parse_provider(raw: object, where: str) -> Provider:

@@ -134,6 +134,7 @@ Rules the loader enforces:
 | `name` | string | yes | The exact model id sent to the upstream. |
 | `capabilities` | list | no | Capability classes this model can serve. Defaults to `[default]`. Must be non-empty. |
 | `context_window` | int | no | Max input+output tokens the model accepts. When set, requests larger than the window are routed to models that fit (falling back to all models if none fit). |
+| `rank` | int | no | Operator-set capability score (higher = more capable, default 0). Within a cost tier, routing tries the highest-ranked model first, so the most capable free model is preferred and a small specialist (e.g. NVIDIA Bolt) acts as the last-resort free fallback. |
 
 `capabilities` drives capability routing. A model is eligible for a request only
 when its set is a **superset** of the requested class, so a vision model can
@@ -270,6 +271,7 @@ providers[].api_key
 providers[].models[].name
 providers[].models[].capabilities
 providers[].models[].context_window
+providers[].models[].rank
 auth
 auth.mode
 auth.keys_file

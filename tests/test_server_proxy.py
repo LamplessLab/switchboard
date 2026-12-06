@@ -527,6 +527,55 @@ def test_model_not_found_breaker_keeps_healthy_sibling_available() -> None:
         server.server_close()
 
 
+def test_auto_prefers_most_capable_free_model() -> None:
+    # The free tier has two healthy candidates: Bolt (rank 10) and Lightning
+    # (rank 50). The auto request must deterministically pick Lightning, not
+    # consult the decider and not default to Bolt.
+    free_models = (
+        Model("nvidia/nemotron-3.5-bolt-e4b", frozenset({"text"}), rank=10),
+        Model("nvidia/nemotron-3.5-lightning-30b-a3b", frozenset({"text"}), rank=50),
+    )
+    pool = [
+        Provider(
+            name="nvid", kind="remote",
+            base_url="https://nvid.example/v1",
+            models=free_models, cost_tier="free", key_env="BRAVO_KEY",
+        ),
+    ]
+    transport = FakeTransport(
+        [
+            (
+                200,
+                {
+                    "id": "chatcmpl-f",
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            )
+        ]
+    )
+    server, base = _start_server(providers=pool, transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert status == 200
+        assert payload["choices"][0]["message"]["content"] == "ok"
+        assert transport.calls[0].body["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
+        assert transport.calls[0].url == "https://nvid.example/v1/chat/completions"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_provider_breaker_opens_after_all_models_fail() -> None:
     provider = _provider(
         "nim",

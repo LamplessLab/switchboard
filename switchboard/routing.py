@@ -102,10 +102,13 @@ def _satisfies(model: Model, required: frozenset[str]) -> bool:
 
 
 def rank_candidates(providers: Iterable[Provider], required: frozenset[str]) -> list[Candidate]:
-    """Superset-filter a pool and order it by (tier, provider, model).
+    """Superset-filter a pool and order it by (tier, -rank, provider, model).
 
-    Deterministic: equal tiers fall through to provider name, then model name, so
-    two runs over the same pool return the same order.
+    Deterministic: within a cost tier the most capable model (highest
+    ``rank``) comes first — so free-tier routing prefers capable models and a
+    low-ranked specialist lands last within its tier. Equal ranks fall through
+    to provider name, then model name, so two runs over the same pool return
+    the same order.
     """
     candidates = [
         Candidate(provider=provider.name, cost_tier=provider.cost_tier, model=model)
@@ -117,6 +120,7 @@ def rank_candidates(providers: Iterable[Provider], required: frozenset[str]) -> 
         candidates,
         key=lambda candidate: (
             _TIER_ORDER[candidate.cost_tier],
+            -candidate.model.rank,
             candidate.provider,
             candidate.model.name,
         ),
