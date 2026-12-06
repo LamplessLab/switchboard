@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Any
 
 from switchboard.availability import BreakerState, breaker_transition
-from switchboard.price_overrides import load_overrides
 from switchboard.providers import CAPABILITY_CLASSES, Model, Provider
 from switchboard.routing_log import OUTCOMES
 
@@ -321,27 +320,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                 </div>
             </section>
 
-            <!-- SECTION 5: PRICE OVERRIDES -->
-            <section class="space-y-4">
-                <div class="flex items-center justify-between">
-                    <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
-                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Price overrides
-                    </h2>
-                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">CNY per 1M tokens · user-set</span>
-                </div>
-                <div class="corner-frame p-5">
-                    <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
-                    <div id="overrides-list"></div>
-                    <form id="price-form" class="mt-4 flex flex-wrap items-center gap-2">
-                        <input id="po-model" type="text" placeholder="model (vendor/Name)" autocomplete="off" class="h-8 px-3 border border-[#EBEBEB] rounded bg-white text-[12px] font-mono focus:outline-none focus:border-neutral-400 min-w-[220px]">
-                        <input id="po-in" type="number" step="any" min="0" placeholder="in ¥/M" class="h-8 px-3 border border-[#EBEBEB] rounded bg-white text-[12px] font-mono focus:outline-none focus:border-neutral-400 w-[110px]">
-                        <input id="po-out" type="number" step="any" min="0" placeholder="out ¥/M" class="h-8 px-3 border border-[#EBEBEB] rounded bg-white text-[12px] font-mono focus:outline-none focus:border-neutral-400 w-[110px]">
-                        <button type="submit" id="po-save" class="h-8 px-4 bg-[#18181B] hover:bg-neutral-800 text-white text-[12px] font-medium rounded transition-colors">SAVE</button>
-                    </form>
-                    <div id="po-status" class="mt-3 text-[12px] font-mono text-neutral-500"></div>
-                </div>
-            </section>
-
             <footer class="text-center text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 pt-2">
                 self-hosted · manual refresh · no secrets rendered
             </footer>
@@ -574,53 +552,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       window.changePage = changePage;
       window.updatePageSize = updatePageSize;
       renderLogsTable();
-
-      // ---- Price overrides ----
-      (function () {
-        var list = document.getElementById("overrides-list");
-        var overrides = data.price_overrides || [];
-        if (list) {
-          list.innerHTML = overrides.length
-            ? overrides.map(function (o) {
-                return "<div class='flex justify-between gap-4 py-2 border-b border-[#F0F0F2] text-[12.5px]'>" +
-                  "<span class='font-medium truncate' title='" + esc(o.model) + "'>" + esc(o.model) + "</span>" +
-                  "<span class='font-mono text-neutral-500 whitespace-nowrap'>in " + fmtMoney(o.in) + " · out " + fmtMoney(o.out) + " / 1M</span></div>";
-              }).join("")
-            : "<div class='py-1 text-neutral-400 font-mono text-[12px]'>no user-set prices — sheet prices apply</div>";
-        }
-        var form = document.getElementById("price-form");
-        var status = document.getElementById("po-status");
-        if (!form || !status) { return; }
-        form.addEventListener("submit", function (e) {
-          e.preventDefault();
-          var model = document.getElementById("po-model").value.trim();
-          var cnyIn = parseFloat(document.getElementById("po-in").value);
-          var cnyOut = parseFloat(document.getElementById("po-out").value);
-          if (!model || !isFinite(cnyIn) || !isFinite(cnyOut) || cnyIn < 0 || cnyOut < 0) {
-            status.textContent = "// model + in/out price required (>= 0)";
-            status.className = "mt-3 text-[12px] font-mono text-[#B91C1C]";
-            return;
-          }
-          var usdIn = cnyIn / RATE;
-          var usdOut = cnyOut / RATE;
-          var token = "";
-          try { token = new URLSearchParams(window.location.search).get("token") || ""; } catch (err) {}
-          fetch("dashboard/prices" + (token ? "?token=" + encodeURIComponent(token) : ""), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: model, in: usdIn, out: usdOut })
-          }).then(function (res) {
-            if (!res.ok) { throw new Error("HTTP " + res.status); }
-            return res.json();
-          }).then(function (payload) {
-            status.textContent = "// saved: " + payload.model + " — takes effect on next request, no restart";
-            status.className = "mt-3 text-[12px] font-mono text-[#2F9E66]";
-          }).catch(function (err) {
-            status.textContent = "// save failed: " + err.message;
-            status.className = "mt-3 text-[12px] font-mono text-[#B91C1C]";
-          });
-        });
-      })();
 
       // ---- Clock + toast ----
       function tick() {
@@ -1068,22 +999,11 @@ def build_dashboard_data(
         ]
     ]
 
-    # User-set price overrides (dashboard editor); read failure is not fatal.
-    try:
-        overrides = load_overrides()
-    except Exception:
-        overrides = {}
-    price_overrides: list[dict[str, Any]] = [
-        {"model": model, "in": row["in"], "out": row["out"]}
-        for model, row in sorted(overrides.items())
-    ]
-
     return {
         "auth_mode": auth_mode,
         "requests_last_1h": requests_last_1h,
         "requests_last_24h": requests_last_24h,
         "recent_requests": recent_requests,
-        "price_overrides": price_overrides,
         "series_24h": series_24h,
         "tokens_in_1h": tokens_in_1h,
         "tokens_out_1h": tokens_out_1h,

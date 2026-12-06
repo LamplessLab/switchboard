@@ -542,28 +542,3 @@ def test_call_history_newest_first_capped(tmp_path: Path) -> None:
 def test_call_history_empty_log(tmp_path: Path) -> None:
     data = _collect(tmp_path / "missing.jsonl")
     assert data["recent_requests"] == []
-
-
-def test_price_overrides_rendered_on_dashboard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from switchboard.price_overrides import save_overrides
-
-    save_overrides(tmp_path / "price_overrides.json", "vendor/Model-X", 0.5, 1.5)
-    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(tmp_path / "price_overrides.json"))
-    data = _collect(tmp_path / "missing.jsonl")
-    assert data["price_overrides"] == [{"model": "vendor/Model-X", "in": 0.5, "out": 1.5}]
-    html = render_dashboard_html(data)
-    assert "CALL HISTORY" in html
-    assert "PRICE OVERRIDES" in html
-    assert "dashboard/prices" in html
-
-
-def test_price_overrides_read_failure_not_fatal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bad = tmp_path / "price_overrides.json"
-    bad.write_text("{broken", encoding="utf-8")
-    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(bad))
-    data = _collect(tmp_path / "missing.jsonl")
-    assert data["price_overrides"] == []
