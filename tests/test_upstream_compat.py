@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
+from typing import ClassVar
 
 import pytest
 
@@ -26,6 +27,33 @@ class _FakeResponse:
 
     def __exit__(self, *_args: object) -> None:
         return None
+
+
+class _ChunkedResponse(_FakeResponse):
+    headers: ClassVar[dict[str, str]] = {"Content-Type": "text/event-stream"}
+
+    def __init__(self) -> None:
+        self.chunks = iter(
+            [b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n', b"data: [DONE]\n\n", b""]
+        )
+
+    def read1(self, _size: int) -> bytes:
+        return next(self.chunks)
+
+
+def test_stream_sse_transport_yields_chunks_incrementally(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = _ChunkedResponse()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+    status, stream = _http_transport(
+        "http://upstream/v1/chat/completions", {}, {"model": "m", "stream": True}, 1.0
+    )
+    assert status == 200
+    # Transport returns before body consumption; each upstream chunk, including
+    # the terminal marker, remains a separate yielded item.
+    chunks = iter(stream)
+    assert next(chunks).endswith(b"\n\n")
+    assert next(chunks) == b"data: [DONE]\n\n"
+    assert list(chunks) == []
 
 
 def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
