@@ -626,6 +626,17 @@ def _http_transport(
     # max_completion_tokens) — translate for azure endpoints.
     if "azure" in url and "max_tokens" in body and "max_completion_tokens" not in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
+    # Mercury 3's current API contract uses max_completion_tokens. Sending the
+    # legacy max_tokens field is accepted by some compatibility layers but
+    # falls back to the API's 256-token default, which truncates streamed
+    # completions even when the caller requested a larger budget.
+    if (
+        "inceptionlabs.ai" in url.lower()
+        and body.get("model") == "mercury-3"
+        and "max_tokens" in body
+        and "max_completion_tokens" not in body
+    ):
+        body["max_completion_tokens"] = body.pop("max_tokens")
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
