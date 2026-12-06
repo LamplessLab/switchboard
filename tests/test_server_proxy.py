@@ -282,25 +282,54 @@ def test_no_capable_model_fails_closed() -> None:
         server.shutdown()
 
 
-def test_requested_model_capability_mismatch_names_the_class() -> None:
-    # An explicit model that exists but lacks the required capability must
-    # fail closed naming the CAPABILITY — not a breaker excuse.
-    transport = FakeTransport()
+def test_explicit_model_name_ignored_auto_routes_by_class() -> None:
+    # With auto-only routing, any explicit model name is ignored.
+    # Sending model="cheap-model" (text+fast) with vision class must still
+    # route to the vision-capable model (pricey-model).
+    transport = FakeTransport(
+        [
+            (
+                200,
+                {
+                    "id": "chatcmpl-v",
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "seen"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            )
+        ]
+    )
     server, base = _start_server(transport=transport)
     try:
         status, payload = _request(
             "POST",
             f"{base}/v1/chat/completions",
             {
-                "model": "cheap-model",
-                "messages": [{"role": "user", "content": "hi"}],
-                "x_switchboard_class": "vision",
+                "model": "cheap-model",  # ignored
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "what is this"},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": "data:image/png;base64,abc"},
+                            },
+                        ],
+                    }
+                ],
             },
         )
-        assert status == 503
-        assert payload["error"]["type"] == "routing_error"
-        assert "does not satisfy class 'vision'" in payload["error"]["message"]
-        assert transport.calls == []
+        assert status == 200
+        assert payload["choices"][0]["message"]["content"] == "seen"
+        # Auto-routing picked pricey-model (only vision-capable), not cheap-model
+        assert transport.calls[0].body["model"] == "pricey-model"
+        assert transport.calls[0].url == "https://alpha.example/v1/chat/completions"
     finally:
         server.shutdown()
         server.server_close()
