@@ -361,9 +361,7 @@ def test_auto_failover_when_top_ranked_provider_trips_breaker() -> None:
     bad = (502, {"error": {"message": "bad gateway", "type": "upstream_error"}})
     ok = (200, {"id": "x", "object": "chat.completion", "choices": [], "usage": {}})
     transport = FakeTransport([bad, ok, bad, ok, bad, ok, ok, ok])
-    server, base = _start_server(
-        providers=pool, transport=transport, breaker_failure_threshold=3
-    )
+    server, base = _start_server(providers=pool, transport=transport, breaker_failure_threshold=3)
     try:
         statuses = []
         for _ in range(4):
