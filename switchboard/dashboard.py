@@ -356,7 +356,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
         });
       }
-      var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "siliconflow": "SiliconFlow" };
+      var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "siliconflow": "SiliconFlow", "openrouter": "OpenRouter" };
       function providerLabel(p) { return PROVIDER_LABELS[p] || p; }
 
       // ---- Overview numbers ----
