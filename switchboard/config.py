@@ -136,6 +136,11 @@ def load_config(
         raise ValidationError("circuit_breaker.failure_threshold must be a positive integer")
     cooldown = _positive_number(breaker["cooldown_s"], "circuit_breaker.cooldown_s")
     decision_model = _load_decision_model(raw)
+    free_epsilon = raw.get("free_epsilon", 0.1)
+    if not isinstance(free_epsilon, (int, float)) or isinstance(free_epsilon, bool):
+        raise ValidationError("free_epsilon must be a number")
+    if not 0.0 <= float(free_epsilon) <= 1.0:
+        raise ValidationError("free_epsilon must be in [0, 1]")
     try:
         sheet = load_sheet(Path(sheet_path))
     except (OSError, CostError, ValueError) as exc:
@@ -158,4 +163,5 @@ def load_config(
         breaker_failure_threshold=threshold,
         breaker_cooldown_s=cooldown,
         decision_model=decision_model,
+        free_epsilon=free_epsilon,
     )

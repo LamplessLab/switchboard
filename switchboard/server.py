@@ -118,6 +118,9 @@ class ProxyConfig:
     latency_windows: dict[str, deque[float]] = field(default_factory=dict, repr=False)
     health_floor: float = DEFAULT_HEALTH_FLOOR
     epsilon: float = DEFAULT_EPSILON
+    # PLAN 9.1: ε-greedy exploration rate for free-tier models.
+    # Default 0.1 means ~10% of free-tier requests explore among capable models.
+    free_epsilon: float = 0.1
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
     ledger: list[dict[str, object]] = field(default_factory=list)
     # PLAN 5.2: per-user ceiling + window, from config auth.caps_per_user.
@@ -395,14 +398,21 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
     if not ranked:
         raise LookupError(f"no model available for class {class_name!r}")
 
-    # Free-tier preference: among the healthy candidates, deterministically pick
-    # the most capable FREE model first (rank order). A small specialist model
-    # like NVIDIA Bolt sits at the back of the free tier, so it is only used
-    # when every more-capable free model is down or absent. The decision model
-    # is only consulted when no free candidate is available.
+    # Free-tier routing: explore among capable free models (ε-greedy) so
+    # traffic distributes across k3.1-pro, mistral, minimax, etc. instead of
+    # always picking the single highest-ranked model. Non-free tier keeps the
+    # Thompson-sampling availability routing.
     free_candidates = [c for c in ranked if c.cost_tier == "free"]
     if free_candidates:
-        chosen = free_candidates[0]
+        # ε-greedy exploration among free candidates. With probability epsilon
+        # pick uniformly; otherwise pick the highest-ranked (most capable).
+        eps = getattr(config, "free_epsilon", 0.1)
+        if eps > 0.0 and config.rng.random() < eps:
+            idx = int(config.rng.random() * len(free_candidates))
+            idx = min(idx, len(free_candidates) - 1)
+            chosen = free_candidates[idx]
+        else:
+            chosen = free_candidates[0]
     else:
         members = [Member(candidate=c) for c in ranked]
         decision = choose(
