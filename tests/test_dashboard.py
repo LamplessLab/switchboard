@@ -159,9 +159,8 @@ def test_build_dashboard_data_windows_models_classes_breakers() -> None:
         "success_rate": 0.5,
         "tokens": 150,
     }
-    assert by_model["m2"]["requests"] == 2
-    assert by_model["m2"]["avg_latency_ms"] == pytest.approx(3.0)
-    assert by_model["m2"]["success_rate"] == 1.0
+    # Log-only models (not in the configured pool) are hidden.
+    assert "m2" not in by_model
     by_class = {entry["class"]: entry["requests"] for entry in data["classes"]}
     assert by_class == {"default": 0, "fast": 0, "long": 0, "text": 3, "vision": 1}
     assert data["breakers"] == [{"provider": "p1", "state": "open"}]
@@ -321,7 +320,7 @@ def test_render_dashboard_html_contract() -> None:
     assert 'id="donut"' in html
     assert 'id="spark-24h"' in html
     assert 'id="breaker-grid"' in html
-    assert '"m1"' in html and '"m2"' in html
+    assert '"m1"' in html
     assert '<span class="k">text</span><span class="v">3</span>' in html
     assert '<span class="k">vision</span><span class="v">1</span>' in html
     assert 'id="spend-today">0.0300<' in html

@@ -44,7 +44,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="refresh" content="10">
 <title>switchboard — router console</title>
 <style>
 __CSS__
@@ -870,16 +869,15 @@ def build_dashboard_data(
     tokens_in_24h, tokens_out_24h = _tokens(recs_24h)
     tokens_in_day, tokens_out_day = _tokens(recs_day)
 
-    # Models: the configured models (provider order, then model order),
-    # then any model seen in the log.
+    # Models: only the currently configured pool is shown (provider order,
+    # then model order). Models that appear in the log but are no longer
+    # configured are intentionally hidden — the dashboard reflects what the
+    # router can serve today, not stale traffic from a previous pool.
     model_names: list[str] = []
     for provider in providers:
         for model in provider.models:
             if model.name not in model_names:
                 model_names.append(model.name)
-    for record in record_list:
-        if record.model not in model_names:
-            model_names.append(record.model)
 
     models: list[dict[str, Any]] = []
     for name in model_names:
