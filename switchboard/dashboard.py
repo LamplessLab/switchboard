@@ -232,9 +232,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                             <div id="limit-success-note" class="text-[11px] font-mono text-neutral-400">ok / total, last 24h</div>
                         </div>
                     </div>
-                    <div id="limit-banner" class="border border-dashed border-[#A7E3C4] bg-[#F4FBF7] rounded-sm px-4 py-3.5 text-[12px] text-neutral-500">
-                        Fail-closed at the ceiling — the router never over-spends on a live model.
-                    </div>
                 </div>
             </section>
 
@@ -442,13 +439,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       setText("success-pct", Math.round(successRate * 100) + "%");
       setText("limit-success-pct2", Math.round(successRate * 100) + "%");
       setText("limit-success-note", Math.round(successRate * 100) + "% ok / total, last 24h");
-      if (spendPct >= 75) {
-        var banner = document.getElementById("limit-banner");
-        if (banner) {
-          banner.className = "border border-dashed border-[#F3DDC0] bg-[#FDF6EB] rounded-sm px-4 py-3.5 text-[12px] text-neutral-600";
-          banner.textContent = "Near ceiling: " + Math.round(spendPct) + "% of ¥" + Math.round(CEILING * RATE) + " / 24h used. Fail-closed applies.";
-        }
-      }
 
       // ---- Breakers ----
       (function () {
