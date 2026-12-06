@@ -277,6 +277,10 @@ def _candidates_for_class(providers: Sequence[Provider], class_name: str) -> lis
     return select_models(providers, {"class": class_name})
 
 
+def _model_breaker_key(candidate: Candidate) -> str:
+    return f"{candidate.provider}/{candidate.model.name}"
+
+
 def _select_candidate(config: AnthropicConfig, payload: Mapping[str, Any]) -> Candidate:
     """Capability → availability selection, identical to the OpenAI surface."""
     class_name = payload.get("x_switchboard_class", "text")
@@ -299,13 +303,24 @@ def _select_candidate(config: AnthropicConfig, payload: Mapping[str, Any]) -> Ca
             failure_threshold=config.breaker_failure_threshold,
             cooldown_s=config.breaker_cooldown_s,
         )
-        if state.mode != "open" and not state.probe_in_flight:
+        model_state = breaker_transition(
+            config.breaker_states.get(_model_breaker_key(candidate), BreakerState()),
+            now=now,
+            failure_threshold=config.breaker_failure_threshold,
+            cooldown_s=config.breaker_cooldown_s,
+        )
+        if (state.mode != "open" and not state.probe_in_flight
+                and model_state.mode != "open" and not model_state.probe_in_flight):
             available.append(candidate)
     ranked = available
 
     if requested_name is not None:
         ranked = [c for c in ranked if c.model.name == requested_name]
         if not ranked:
+            candidate = next((c for c in _candidates_for_class(config.providers, class_name)
+                              if c.model.name == requested_name), None)
+            if candidate is not None:
+                raise LookupError(f"model {requested_name!r} breaker open")
             raise LookupError(f"no model available for request (model={requested_name!r})")
     if not ranked:
         raise LookupError(f"no model available for class {class_name!r}")
@@ -320,6 +335,14 @@ def _select_candidate(config: AnthropicConfig, payload: Mapping[str, Any]) -> Ca
         raise LookupError("no healthy model available")
     chosen = decision.chosen.candidate
     assert isinstance(chosen, Candidate)
+    for key in (chosen.provider, _model_breaker_key(chosen)):
+        state = breaker_transition(
+            config.breaker_states.get(key, BreakerState()), now=now,
+            failure_threshold=config.breaker_failure_threshold,
+            cooldown_s=config.breaker_cooldown_s,
+        )
+        if state.mode == "half-open":
+            config.breaker_states[key] = state
     return chosen
 
 
@@ -516,13 +539,12 @@ class _AnthropicHandler(BaseHTTPRequestHandler):
         try:
             status, upstream = self.transport(url, headers, forward, float(timeout))
         except Exception as exc:  # transport failures are fail-closed
-            self.config.breaker_states[chosen_provider] = breaker_transition(
-                self.config.breaker_states.get(chosen_provider, BreakerState()),
-                now=self.config.now(),
-                success=False,
-                failure_threshold=self.config.breaker_failure_threshold,
-                cooldown_s=self.config.breaker_cooldown_s,
-            )
+            for key in (chosen_provider, _model_breaker_key(candidate)):
+                self.config.breaker_states[key] = breaker_transition(
+                    self.config.breaker_states.get(key, BreakerState()), now=self.config.now(),
+                    success=False, failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
             self._send_error(
                 HTTPStatus.BAD_GATEWAY,
                 f"upstream request failed: {type(exc).__name__}",
@@ -530,13 +552,12 @@ class _AnthropicHandler(BaseHTTPRequestHandler):
             )
             return
 
-        self.config.breaker_states[chosen_provider] = breaker_transition(
-            self.config.breaker_states.get(chosen_provider, BreakerState()),
-            now=self.config.now(),
-            success=status < 500,
-            failure_threshold=self.config.breaker_failure_threshold,
-            cooldown_s=self.config.breaker_cooldown_s,
-        )
+        for key in (chosen_provider, _model_breaker_key(candidate)):
+            self.config.breaker_states[key] = breaker_transition(
+                self.config.breaker_states.get(key, BreakerState()), now=self.config.now(),
+                success=status < 500, failure_threshold=self.config.breaker_failure_threshold,
+                cooldown_s=self.config.breaker_cooldown_s,
+            )
 
         record = {
             "model": model_name,
