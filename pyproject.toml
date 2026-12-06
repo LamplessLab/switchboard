@@ -36,6 +36,9 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106", "S311"]
+# dashboard.py embeds the HTML/CSS/JS template; E501 on those string lines
+# is not actionable Python style.
+"switchboard/dashboard.py" = ["E501"]
 # Probe/ops scripts hit operator-provided URLs (env-configurable, local hosts)
 "scripts/*" = ["S603", "S607", "S310"]
 # logging.py keeps a long-lived append handle for SWITCHBOARD_LOG_FILE;

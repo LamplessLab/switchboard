@@ -537,9 +537,12 @@ def test_auto_prefers_most_capable_free_model() -> None:
     )
     pool = [
         Provider(
-            name="nvid", kind="remote",
+            name="nvid",
+            kind="remote",
             base_url="https://nvid.example/v1",
-            models=free_models, cost_tier="free", key_env="BRAVO_KEY",
+            models=free_models,
+            cost_tier="free",
+            key_env="BRAVO_KEY",
         ),
     ]
     transport = FakeTransport(

@@ -32,9 +32,7 @@ DEFAULT_CONFIG = Path(
         str(Path.home() / "switchboard-hosted" / "lampless.yaml"),
     )
 )
-DEFAULT_BASE_URL = os.environ.get(
-    "SWITCHBOARD_BASE_URL", "http://127.0.0.1:8000"
-)
+DEFAULT_BASE_URL = os.environ.get("SWITCHBOARD_BASE_URL", "http://127.0.0.1:8000")
 USER_AGENT = "switchboard-probe/1.0"
 PING_TIMEOUT_S = 45.0
 PING_BODY: dict[str, Any] = {

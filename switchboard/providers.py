@@ -127,14 +127,9 @@ class Model:
                 f"model {self.name!r}: context_window must be a positive integer, "
                 f"got {self.context_window!r}"
             )
-        if (
-            not isinstance(self.rank, int)
-            or isinstance(self.rank, bool)
-            or self.rank < 0
-        ):
+        if not isinstance(self.rank, int) or isinstance(self.rank, bool) or self.rank < 0:
             raise ValidationError(
-                f"model {self.name!r}: rank must be a non-negative integer, "
-                f"got {self.rank!r}"
+                f"model {self.name!r}: rank must be a non-negative integer, got {self.rank!r}"
             )
 
     def has(self, capability: str) -> bool:
@@ -247,9 +242,7 @@ def _parse_model(raw: object, where: str) -> Model:
         context_window = ctx_raw
     rank_raw = raw.get("rank", 0)
     if not isinstance(rank_raw, int) or isinstance(rank_raw, bool) or rank_raw < 0:
-        raise ValidationError(
-            f"{where}: 'rank' must be a non-negative integer, got {rank_raw!r}"
-        )
+        raise ValidationError(f"{where}: 'rank' must be a non-negative integer, got {rank_raw!r}")
     return Model(name, frozenset(caps), context_window=context_window, rank=rank_raw)
 
 

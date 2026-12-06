@@ -4,7 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PY="${PY:-.venv/bin/python}"
+PY="${PY:-}"
+if [ -z "$PY" ]; then
+  if [ -x ".venv/bin/python" ]; then
+    PY=".venv/bin/python"
+  else
+    PY="python"
+  fi
+fi
 
 echo "== ruff check"
 "$PY" -m ruff check .

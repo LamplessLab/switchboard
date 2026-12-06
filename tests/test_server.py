@@ -19,6 +19,7 @@ import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -293,9 +294,7 @@ def test_price_override_rejected_without_token() -> None:
         server.server_close()
 
 
-def test_price_override_writes_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_price_override_writes_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from switchboard.price_overrides import load_overrides
 
     target = tmp_path / "price_overrides.json"
@@ -311,9 +310,7 @@ def test_price_override_writes_file(
         )
         assert status == 200, payload
         assert payload["ok"] is True
-        assert load_overrides(target) == {
-            "cheap-model": {"in": 1.0, "out": 4.0}
-        }
+        assert load_overrides(target) == {"cheap-model": {"in": 1.0, "out": 4.0}}
         # invalid model name rejected
         status, payload = _request(
             "POST",
@@ -336,9 +333,7 @@ def test_price_override_writes_file(
         server.server_close()
 
 
-def test_pricing_uses_user_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pricing_uses_user_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from switchboard.price_overrides import save_overrides
     from switchboard.server import _estimate_request_cost
 
@@ -403,9 +398,7 @@ def test_price_override_accepts_admin_token_in_keys_mode(
             {"model": "cheap-model", "in": 0.75, "out": 3.0},
         )
         assert status == 200, payload
-        assert load_overrides(target) == {
-            "cheap-model": {"in": 0.75, "out": 3.0}
-        }
+        assert load_overrides(target) == {"cheap-model": {"in": 0.75, "out": 3.0}}
         # a real user key also works
         status, payload = _request(
             "POST",
@@ -414,9 +407,7 @@ def test_price_override_accepts_admin_token_in_keys_mode(
             auth="Bearer " + USER_KEY,
         )
         assert status == 200, payload
-        assert load_overrides(target) == {
-            "cheap-model": {"in": 0.5, "out": 2.0}
-        }
+        assert load_overrides(target) == {"cheap-model": {"in": 0.5, "out": 2.0}}
         # unknown token rejected
         status, payload = _request(
             "POST",

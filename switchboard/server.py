@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, cast
 from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import parse_qs, urlsplit, urlunsplit
@@ -55,7 +55,6 @@ from switchboard.dashboard import collect_dashboard_data, render_dashboard_html
 from switchboard.logging import default_logger
 from switchboard.price_overrides import (
     effective_sheet,
-    load_overrides,
     resolve_overrides_path,
     save_overrides,
 )
@@ -415,7 +414,7 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         )
         if decision.chosen is None:
             raise LookupError("no healthy model available")
-        chosen = decision.chosen.candidate
+        chosen = cast(Candidate, decision.chosen.candidate)
     assert isinstance(chosen, Candidate)
     state = breaker_transition(
         config.breaker_states.get(chosen.provider, BreakerState()),
@@ -969,13 +968,16 @@ class _Handler(BaseHTTPRequestHandler):
         usd_in = payload.get("in", payload.get("usd_in"))
         usd_out = payload.get("out", payload.get("usd_out"))
         if not isinstance(model, str) or not model.strip():
-            self._send_json(HTTPStatus.BAD_REQUEST, _json_error("model must be a non-empty string", "invalid_request_error"))
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error("model must be a non-empty string", "invalid_request_error"),
+            )
             self._log_request(klass="text", outcome="error")
             return
         try:
-            overrides = save_overrides(
-                resolve_overrides_path(), model, float(usd_in), float(usd_out)
-            )
+            in_val = float(usd_in) if usd_in is not None else 0.0
+            out_val = float(usd_out) if usd_out is not None else 0.0
+            overrides = save_overrides(resolve_overrides_path(), model, in_val, out_val)
         except (TypeError, ValueError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             self._log_request(klass="text", outcome="error")

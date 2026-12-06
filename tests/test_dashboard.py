@@ -550,9 +550,7 @@ def test_price_overrides_rendered_on_dashboard(
     save_overrides(tmp_path / "price_overrides.json", "vendor/Model-X", 0.5, 1.5)
     monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(tmp_path / "price_overrides.json"))
     data = _collect(tmp_path / "missing.jsonl")
-    assert data["price_overrides"] == [
-        {"model": "vendor/Model-X", "in": 0.5, "out": 1.5}
-    ]
+    assert data["price_overrides"] == [{"model": "vendor/Model-X", "in": 0.5, "out": 1.5}]
     html = render_dashboard_html(data)
     assert "CALL HISTORY" in html
     assert "PRICE OVERRIDES" in html

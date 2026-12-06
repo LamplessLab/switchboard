@@ -84,7 +84,7 @@ def test_effective_sheet_ttl_rereads_after_save(tmp_path: Path) -> None:
     base: dict[str, Price] = {}
     target = tmp_path / "price_overrides.json"
     save_overrides(target, "m1", 1.0, 1.0)
-    first = effective_sheet(base, target)
+    effective_sheet(base, target)  # warm the cache
     save_overrides(target, "m1", 2.0, 2.0)
     # A save invalidates the cache: the next call sees the fresh price.
     second = effective_sheet(base, target)

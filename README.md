@@ -179,12 +179,12 @@ required — the caller constructs it and passes it in:
 from switchboard.policy import choose
 
 decision = choose(
-    candidates,            # the ranked Candidate list, standard order
-    loader=ledger_rows,    # iterable of routing-ledger rows
-    rng=rng,               # injected beta sampler
-    model=my_model,        # omitted -> shipped policy, unchanged
-    timeout_s=2.0,         # wall-clock budget for the model
-    clock=clock,           # injected epoch clock, read only for the budget
+    candidates,  # the ranked Candidate list, standard order
+    loader=ledger_rows,  # iterable of routing-ledger rows
+    rng=rng,  # injected beta sampler
+    model=my_model,  # omitted -> shipped policy, unchanged
+    timeout_s=2.0,  # wall-clock budget for the model
+    clock=clock,  # injected epoch clock, read only for the budget
 )
 ```
 

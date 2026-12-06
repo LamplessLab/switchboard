@@ -195,8 +195,11 @@ def test_rank_orders_candidates_within_tier() -> None:
         Model("mid", frozenset({"text"}), rank=50),
     )
     prov = Provider(
-        name="f", kind="remote", base_url="https://f.example/v1",
-        models=models, cost_tier="free",
+        name="f",
+        kind="remote",
+        base_url="https://f.example/v1",
+        models=models,
+        cost_tier="free",
     )
     names = _names(rank_candidates([prov], frozenset({"text"})))
     assert names == ["super", "mid", "bolt"]
@@ -210,8 +213,11 @@ def test_rank_default_zero_keeps_legacy_order() -> None:
         Model("a-model", frozenset({"text"})),
     )
     prov = Provider(
-        name="f", kind="remote", base_url="https://f.example/v1",
-        models=models, cost_tier="free",
+        name="f",
+        kind="remote",
+        base_url="https://f.example/v1",
+        models=models,
+        cost_tier="free",
     )
     names = _names(rank_candidates([prov], frozenset({"text"})))
     assert names == ["a-model", "b-model"]

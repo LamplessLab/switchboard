@@ -23,6 +23,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -1037,18 +1038,14 @@ def _usd_to_cny() -> float:
             pass
     if not os.environ.get("SWITCHBOARD_LIVE_RATE"):
         return 7.2
-    try:
-        import urllib.request
+    import urllib.request
 
-        with urllib.request.urlopen(
-            "https://open.er-api.com/v6/latest/USD", timeout=2.5
-        ) as resp:
+    with suppress(Exception):
+        with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=2.5) as resp:
             body = json.load(resp)
         rate = float(body["rates"]["CNY"])
         if 1.0 < rate < 30.0:
             return rate
-    except Exception:
-        pass
     return 7.2
 
 
@@ -1062,7 +1059,7 @@ def build_dashboard_data(
     failure_threshold: int = 3,
     cooldown_s: float = 30.0,
     ceiling_usd: float = 50.0,
-    ) -> dict[str, Any]:
+) -> dict[str, Any]:
     """Aggregate request records into the dashboard snapshot."""
     current = _resolve_now(now)
     record_list = list(records)
@@ -1326,9 +1323,7 @@ def _fmt_tok(n: int) -> str:
 def _all_model_rows(all_models: Sequence[Mapping[str, Any]]) -> list[str]:
     """Server-rendered rows for the ALL MODELS table (full configured pool)."""
     rows: list[str] = []
-    for entry in sorted(
-        all_models, key=lambda m: (str(m["provider"]), -int(m.get("rank") or 0))
-    ):
+    for entry in sorted(all_models, key=lambda m: (str(m["provider"]), -int(m.get("rank") or 0))):
         ctx = entry.get("context_window") or "—"
         if isinstance(ctx, int):
             ctx = f"{ctx:,}"

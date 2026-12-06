@@ -21,6 +21,7 @@ import os
 import tempfile
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -93,10 +94,8 @@ def _write_atomic(target: Path, payload: dict[str, Any]) -> None:
             handle.write("\n")
         os.replace(tmp_name, target)
     except BaseException:
-        try:
+        with suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -126,10 +125,8 @@ def clear_overrides(path: Path | str | None, model: str) -> dict[str, dict[str, 
     current = load_overrides(target)
     current.pop(model, None)
     if not current:
-        try:
+        with suppress(OSError):
             target.unlink()
-        except OSError:
-            pass
         _invalidate(target)
         return {}
     _write_atomic(target, current)
@@ -157,15 +154,18 @@ def effective_sheet(
     """
     target = Path(path) if path is not None else resolve_overrides_path()
     global _cache
-    try:
+    stamp = None
+    with suppress(OSError):
         stat = target.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        stamp = None
     cached = _cache
-    if cached is not None and stamp is not None and cached[:2] == stamp:
-        if now is None or (time.monotonic() - cached[2]) < _CACHE_TTL_S:
-            return cached[3]
+    if (
+        cached is not None
+        and stamp is not None
+        and cached[:2] == stamp
+        and (now is None or (time.monotonic() - cached[2]) < _CACHE_TTL_S)
+    ):
+        return cached[3]
     sheet: dict[str, Price] = dict(base)
     try:
         overrides = load_overrides(target)
@@ -183,11 +183,11 @@ def effective_sheet(
 
 
 __all__ = [
-    "OVERRIDES_ENV",
     "DEFAULT_OVERRIDES_PATH",
-    "resolve_overrides_path",
-    "load_overrides",
-    "save_overrides",
+    "OVERRIDES_ENV",
     "clear_overrides",
     "effective_sheet",
+    "load_overrides",
+    "resolve_overrides_path",
+    "save_overrides",
 ]
