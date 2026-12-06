@@ -1228,6 +1228,8 @@ class _Handler(BaseHTTPRequestHandler):
         """Re-parse providers from the config file and swap the live pool."""
         from switchboard.config import load_config
 
+        if self.config.config_path is None:
+            raise ValueError("config_path is required to reload providers")
         cfg = load_config(Path(self.config.config_path))
         self.config.providers = cfg.providers
 

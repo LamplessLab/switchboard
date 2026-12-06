@@ -248,7 +248,7 @@ def _print(data: object, human: bool = False) -> None:
         print(json.dumps(data, indent=2, default=str))
 
 
-def _registry_doc(config: Path) -> dict:
+def _registry_doc(config: Path) -> dict[str, Any]:
     from .configfile import read_doc
 
     doc = read_doc(config)
@@ -299,7 +299,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
-    provider: dict = {
+    provider: dict[str, Any] = {
         "name": args.name,
         "kind": args.kind,
         "base_url": args.base_url,
