@@ -7,8 +7,15 @@ from typing import Any
 
 import pytest
 
-from switchboard.decider_probe import COMPLETIONS_URL, classify_status, probe
-from switchboard.scripts.probe_decider_model import configured_model, main
+from switchboard.decider import DEFAULT_MODEL
+from switchboard.decider_probe import (
+    COMPLETIONS_URL,
+    classify_status,
+    configured_model,
+    probe,
+)
+from switchboard.scripts.probe_decider_model import configured_model as script_configured_model
+from switchboard.scripts.probe_decider_model import main
 
 
 @pytest.mark.parametrize(
@@ -40,10 +47,10 @@ def test_probe_maps_transport_errors_and_missing_key_to_other() -> None:
     assert probe("") == "other"
 
 
-def test_configured_model_reads_decider_slug(tmp_path: Any) -> None:
+def test_script_configured_model_reads_decider_slug(tmp_path: Any) -> None:
     config = tmp_path / "switchboard.yaml"
     config.write_text("decider_model: vendor/model\n", encoding="utf-8")
-    assert configured_model(config) == "vendor/model"
+    assert script_configured_model(config) == "vendor/model"
 
 
 def test_cron_entrypoint_emits_structured_json(
@@ -79,3 +86,17 @@ def test_cron_entrypoint_exits_nonzero_when_probe_fails(
 
     assert main(["--config", str(config)]) == 1
     assert json.loads(capsys.readouterr().out)["error_class"] == "HTTP402"
+
+
+def test_configured_model_reads_nested_schema_and_resolves_auto(tmp_path: Any) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("decision_model:\n  model: auto\n  provider: openrouter\n  enabled: true\n")
+
+    assert configured_model(path) == (DEFAULT_MODEL, "openrouter", True)
+
+
+def test_configured_model_falls_back_to_legacy_flat_key(tmp_path: Any) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("decider_model: legacy/model\n")
+
+    assert configured_model(path) == ("legacy/model", "openrouter", True)
