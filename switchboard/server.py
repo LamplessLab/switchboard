@@ -1093,7 +1093,6 @@ class _Handler(BaseHTTPRequestHandler):
                     "base_url": provider.base_url,
                     "cost_tier": provider.cost_tier,
                     "key_env": provider.key_env,
-                    "shared": provider.shared,
                     "models": [
                         {
                             "name": model.name,
