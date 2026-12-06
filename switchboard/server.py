@@ -53,6 +53,12 @@ from switchboard.cost import (
 )
 from switchboard.dashboard import collect_dashboard_data, render_dashboard_html
 from switchboard.logging import default_logger
+from switchboard.price_overrides import (
+    effective_sheet,
+    load_overrides,
+    resolve_overrides_path,
+    save_overrides,
+)
 from switchboard.prices import Price
 from switchboard.providers import Provider
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
@@ -453,7 +459,7 @@ def _estimate_request_cost(
     if isinstance(prompt, str):
         text_parts.append(prompt)
     tokens_in = estimate_tokens("\n".join(text_parts)) if text_parts else 1
-    cost = expected_cost(tokens_in, tokens_out, model_name, sheet=config.sheet)
+    cost = expected_cost(tokens_in, tokens_out, model_name, sheet=effective_sheet(config.sheet))
     return tokens_in, tokens_out, cost
 
 
@@ -936,10 +942,45 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
         self._log_request(klass="text", outcome="error")
 
+    def _handle_price_override(self) -> None:
+        """Dashboard price editor: set one model's USD-in/out per 1M tokens.
+
+        Body: ``{"model": str, "in": number, "out": number}`` (``usd_in`` /
+        ``usd_out`` aliases accepted). Overrides take effect on the next
+        pricing call without a restart: the overrides file is part of the
+        effective price sheet.
+        """
+        try:
+            payload = _read_json_body(self)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(klass="text", outcome="error")
+            return
+        model = payload.get("model")
+        usd_in = payload.get("in", payload.get("usd_in"))
+        usd_out = payload.get("out", payload.get("usd_out"))
+        if not isinstance(model, str) or not model.strip():
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error("model must be a non-empty string", "invalid_request_error"))
+            self._log_request(klass="text", outcome="error")
+            return
+        try:
+            overrides = save_overrides(
+                resolve_overrides_path(), model, float(usd_in), float(usd_out)
+            )
+        except (TypeError, ValueError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(klass="text", outcome="error")
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "model": model, "overrides": overrides})
+        self._log_request(klass="text", outcome="ok")
+
     def do_POST(self) -> None:
         self._begin_request()
         if not self._authorized():
             self._log_request(klass="text", outcome="denied")
+            return
+        if self.path.rstrip("/") == "/dashboard/prices":
+            self._handle_price_override()
             return
         if self.path.rstrip("/") != "/v1/chat/completions":
             self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))

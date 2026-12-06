@@ -275,3 +275,89 @@ def test_no_secret_leakage_in_error_response() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_price_override_rejected_without_token() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices",
+            {"model": "cheap-model", "in": 1.0, "out": 4.0},
+        )
+        assert status == 401
+        _assert_unauthorized(payload)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_price_override_writes_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from switchboard.price_overrides import load_overrides
+
+    target = tmp_path / "price_overrides.json"
+    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(target))
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices",
+            {"model": "cheap-model", "in": 1.0, "out": 4.0},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200, payload
+        assert payload["ok"] is True
+        assert load_overrides(target) == {
+            "cheap-model": {"in": 1.0, "out": 4.0}
+        }
+        # invalid model name rejected
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices",
+            {"model": "", "in": 1.0, "out": 4.0},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 400
+        assert payload["error"]["type"] == "invalid_request_error"
+        # non-numeric price rejected
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices",
+            {"model": "cheap-model", "in": "free", "out": 4.0},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_pricing_uses_user_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from switchboard.price_overrides import save_overrides
+    from switchboard.server import _estimate_request_cost
+
+    target = tmp_path / "price_overrides.json"
+    save_overrides(target, "cheap-model", 1.0, 4.0)
+    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(target))
+    config = ProxyConfig(
+        providers=PROVIDERS,
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        env={"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": "sk-bravo"},
+        timeout_s=10.0,
+    )
+    payload = {
+        "model": "cheap-model",
+        "messages": [{"role": "user", "content": "abcdefghij" * 100}],
+        "max_tokens": 1000,
+    }
+    tokens_in, tokens_out, cost = _estimate_request_cost(config, payload, "cheap-model")
+    assert cost == pytest.approx(tokens_in * 1.0 / 1e6 + tokens_out * 4.0 / 1e6)

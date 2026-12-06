@@ -521,3 +521,51 @@ def test_dashboard_accepts_admin_token_in_keys_mode(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_call_history_newest_first_capped(tmp_path: Path) -> None:
+    records = [
+        _rec(NOW - 100.0 + i, "text", "m1", 10.0 + i, "ok", spend_usd=0.01 * i, tokens_in=i)
+        for i in range(60)
+    ]
+    data = _snapshot(records)
+    recent = data["recent_requests"]
+    assert len(recent) == 50  # capped at RECENT_REQUEST_LIMIT
+    assert [entry["ts"] for entry in recent] == sorted(
+        (entry["ts"] for entry in recent), reverse=True
+    )
+    assert recent[0]["model"] == "m1"
+    assert recent[0]["tokens_in"] == 59  # newest record kept its tokens
+    assert "spend_usd" in recent[0] and "outcome" in recent[0]
+
+
+def test_call_history_empty_log(tmp_path: Path) -> None:
+    data = _collect(tmp_path / "missing.jsonl")
+    assert data["recent_requests"] == []
+
+
+def test_price_overrides_rendered_on_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from switchboard.price_overrides import save_overrides
+
+    save_overrides(tmp_path / "price_overrides.json", "vendor/Model-X", 0.5, 1.5)
+    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(tmp_path / "price_overrides.json"))
+    data = _collect(tmp_path / "missing.jsonl")
+    assert data["price_overrides"] == [
+        {"model": "vendor/Model-X", "in": 0.5, "out": 1.5}
+    ]
+    html = render_dashboard_html(data)
+    assert "CALL HISTORY" in html
+    assert "PRICE OVERRIDES" in html
+    assert "dashboard/prices" in html
+
+
+def test_price_overrides_read_failure_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = tmp_path / "price_overrides.json"
+    bad.write_text("{broken", encoding="utf-8")
+    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(bad))
+    data = _collect(tmp_path / "missing.jsonl")
+    assert data["price_overrides"] == []

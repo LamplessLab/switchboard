@@ -29,11 +29,14 @@ from pathlib import Path
 from typing import Any
 
 from switchboard.availability import BreakerState, breaker_transition
+from switchboard.price_overrides import load_overrides
 from switchboard.providers import CAPABILITY_CLASSES, Provider
 from switchboard.routing_log import OUTCOMES
 
 LOG_PATH_ENV = "SWITCHBOARD_LOG_FILE"
 DEFAULT_LOG_PATH = Path("server.log")
+
+RECENT_REQUEST_LIMIT = 50
 
 Clock = Callable[[], float]
 
@@ -112,11 +115,26 @@ __CSS__
   <div id="top-models"></div>
 </section>
 <section class="panel">
+  <h2>CALL HISTORY <span class="hint">last 50 requests</span></h2>
+  <div class="hist-box" id="call-history"></div>
+</section>
+<section class="panel prices-panel">
+  <h2>PRICE OVERRIDES <span class="hint">USD per 1M tokens · user-set</span></h2>
+  <div id="overrides-list"></div>
+  <form id="price-form" class="price-form">
+    <input id="po-model" type="text" placeholder="model (vendor/Name)" autocomplete="off">
+    <input id="po-in" type="number" step="any" min="0" placeholder="in $/M">
+    <input id="po-out" type="number" step="any" min="0" placeholder="out $/M">
+    <button type="submit" id="po-save">SAVE</button>
+  </form>
+  <div class="form-note" id="po-status"></div>
+</section>
+<section class="panel">
   <h2>CLASSES</h2>
   <div class="chips" id="classes">__CLASSES_ROWS__</div>
 </section>
 </main>
-<footer class="foot">self-hosted &middot; read-only &middot; no secrets rendered</footer>
+<footer class="foot">self-hosted &middot; call history + price editor &middot; no secrets rendered</footer>
 <script>
 const DASHBOARD_DATA = __DATA__;
 (function () {
@@ -335,6 +353,87 @@ const DASHBOARD_DATA = __DATA__;
         "<span class=\'ttok\'>" + fmtTok(m.tokens || 0) + "</span>" +
         "<span class=\'tmeta\'>" + ok + "% ok &middot; " + lat + "</span></div>";
     }).join("") || "<div class=\'empty\'>no routed requests in the last 24h</div>";
+  })();
+
+  // Call history table — recent requests, Command Code usage style.
+  (function () {
+    var box = document.getElementById("call-history");
+    if (!box) { return; }
+    var rows = data.recent_requests || [];
+    if (!rows.length) {
+      box.innerHTML = "<div class='empty'>no requests yet</div>";
+      return;
+    }
+    var html = "<table class='hist'><thead><tr>" +
+      "<th>Time</th><th>Cost</th><th>Input</th><th>Output</th>" +
+      "<th>Latency</th><th>Model</th><th>Status</th>" +
+      "</tr></thead><tbody>";
+    rows.forEach(function (r) {
+      var d = new Date(r.ts * 1000);
+      var time = String(d.getMonth() + 1).padStart(2, "0") + "-" +
+        String(d.getDate()).padStart(2, "0") + " " +
+        String(d.getHours()).padStart(2, "0") + ":" +
+        String(d.getMinutes()).padStart(2, "0");
+      var ok = r.outcome === "ok";
+      html += "<tr>" +
+        "<td class='mono'>" + time + "</td>" +
+        "<td class='mono'>$" + Number(r.spend_usd).toFixed(4) + "</td>" +
+        "<td class='mono'>" + fmtTok(r.tokens_in) + "</td>" +
+        "<td class='mono'>" + fmtTok(r.tokens_out) + "</td>" +
+        "<td class='mono'>" + fmtMs(r.latency_ms) + "</td>" +
+        "<td class='tname' title='" + r.model + "'>" + r.model + "</td>" +
+        "<td class='" + (ok ? "ok" : "bad") + "'>" + r.outcome + "</td>" +
+        "</tr>";
+    });
+    box.innerHTML = html + "</tbody></table>";
+  })();
+
+  // Price override editor — user-set USD in/out per 1M tokens.
+  (function () {
+    var list = document.getElementById("overrides-list");
+    var overrides = data.price_overrides || [];
+    if (list) {
+      list.innerHTML = overrides.length
+        ? overrides.map(function (o) {
+            return "<div class='orow'><span class='oname' title='" + o.model + "'>" +
+              o.model + "</span>" +
+              "<span class='oprice mono'>in $" + Number(o.in).toFixed(4) +
+              " &middot; out $" + Number(o.out).toFixed(4) + " / 1M</span></div>";
+          }).join("")
+        : "<div class='empty'>no user-set prices — sheet prices apply</div>";
+    }
+    var form = document.getElementById("price-form");
+    var status = document.getElementById("po-status");
+    if (!form || !status) { return; }
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var model = document.getElementById("po-model").value.trim();
+      var usdIn = parseFloat(document.getElementById("po-in").value);
+      var usdOut = parseFloat(document.getElementById("po-out").value);
+      if (!model || !isFinite(usdIn) || !isFinite(usdOut) || usdIn < 0 || usdOut < 0) {
+        status.textContent = "// model + in/out price required (>= 0)";
+        status.className = "form-note bad";
+        return;
+      }
+      var token = "";
+      try {
+        token = new URLSearchParams(window.location.search).get("token") || "";
+      } catch (err) { /* no query */ }
+      fetch("dashboard/prices" + (token ? "?token=" + encodeURIComponent(token) : ""), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: model, in: usdIn, out: usdOut })
+      }).then(function (res) {
+        if (!res.ok) { throw new Error("HTTP " + res.status); }
+        return res.json();
+      }).then(function (payload) {
+        status.textContent = "// saved: " + payload.model + " — takes effect on next request, no restart";
+        status.className = "form-note ok";
+      }).catch(function (err) {
+        status.textContent = "// save failed: " + err.message;
+        status.className = "form-note bad";
+      });
+    });
   })();
 
   function tick() {
@@ -642,6 +741,49 @@ main { max-width: 1080px; margin: 0 auto; padding: 1.6rem 1rem 4rem; }
   padding: 0.9rem 2rem;
   text-align: center;
 }
+
+table.hist { width: 100%; border-collapse: collapse; }
+table.hist th {
+  text-align: left; font-family: ui-monospace, monospace; font-size: 0.62rem;
+  letter-spacing: 0.1em; color: var(--dim); text-transform: uppercase;
+  padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line);
+}
+table.hist td {
+  padding: 0.42rem 0.6rem; border-bottom: 1px solid #171d26;
+  font-size: 0.78rem; white-space: nowrap;
+}
+table.hist td.mono,
+table.hist .tname { font-family: ui-monospace, monospace; }
+table.hist td.tname { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+table.hist td.ok { color: var(--lime); font-family: ui-monospace, monospace; font-size: 0.72rem; }
+table.hist td.bad { color: var(--coral); font-family: ui-monospace, monospace; font-size: 0.72rem; }
+table.hist tbody tr:hover { background: #12161d; }
+.orow {
+  display: flex; justify-content: space-between; gap: 1rem;
+  padding: 0.4rem 0; border-bottom: 1px solid #171d26; font-size: 0.8rem;
+}
+.orow .oname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orow .oprice { color: var(--dim); font-size: 0.72rem; white-space: nowrap; }
+.price-form {
+  display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 0.5rem;
+  margin-top: 1rem;
+}
+.price-form input {
+  background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+  font-family: ui-monospace, monospace; font-size: 0.78rem; padding: 0.5rem 0.6rem;
+}
+.price-form button {
+  background: var(--coral); color: #0b0e13; border: none; cursor: pointer;
+  font-family: ui-monospace, monospace; font-size: 0.75rem; font-weight: 600;
+  letter-spacing: 0.1em; padding: 0.5rem 1.1rem;
+}
+.price-form button:hover { filter: brightness(1.1); }
+.form-note {
+  margin-top: 0.7rem; font-family: ui-monospace, monospace; font-size: 0.7rem; color: var(--dim);
+}
+.form-note.ok { color: var(--lime); }
+.form-note.bad { color: var(--coral); }
+.mono { font-family: ui-monospace, monospace; }
 """
 
 
@@ -916,10 +1058,39 @@ def build_dashboard_data(
             }
         )
 
+    # Call history: newest first, capped; no request ids or credentials.
+    recent_requests: list[dict[str, Any]] = [
+        {
+            "ts": record.ts,
+            "klass": record.klass,
+            "model": record.model,
+            "latency_ms": record.latency_ms,
+            "outcome": record.outcome,
+            "spend_usd": record.spend_usd,
+            "tokens_in": record.tokens_in,
+            "tokens_out": record.tokens_out,
+        }
+        for record in sorted(record_list, key=lambda item: item.ts, reverse=True)[
+            :RECENT_REQUEST_LIMIT
+        ]
+    ]
+
+    # User-set price overrides (dashboard editor); read failure is not fatal.
+    try:
+        overrides = load_overrides()
+    except Exception:
+        overrides = {}
+    price_overrides: list[dict[str, Any]] = [
+        {"model": model, "in": row["in"], "out": row["out"]}
+        for model, row in sorted(overrides.items())
+    ]
+
     return {
         "auth_mode": auth_mode,
         "requests_last_1h": requests_last_1h,
         "requests_last_24h": requests_last_24h,
+        "recent_requests": recent_requests,
+        "price_overrides": price_overrides,
         "series_24h": series_24h,
         "tokens_in_1h": tokens_in_1h,
         "tokens_out_1h": tokens_out_1h,
