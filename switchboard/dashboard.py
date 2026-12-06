@@ -85,24 +85,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     <!-- Main Dashboard Area -->
     <div class="flex-1 flex flex-col min-w-0 bg-white">
 
-        <!-- Top Header Bar -->
-        <header class="h-14 border-b border-[#EBEBEB] px-6 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-sm z-10">
-            <div class="flex items-center gap-2 text-[13px] font-medium text-[#111111]">
-                <span class="w-2 h-2 rounded-full bg-brandPurple"></span>
-                <span class="font-mono text-[12px] tracking-wider">SWITCHBOARD <span class="text-neutral-400 font-normal">//</span> ROUTER CONSOLE</span>
-            </div>
-            <div class="flex items-center gap-4">
-                <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500" id="host-label">__HOST__</span>
-                <span class="text-[11px] font-mono text-neutral-400" id="clock">--:--:--</span>
-                <button id="refresh-btn" onclick="refreshDashboard()" class="h-8 px-3 flex items-center gap-1.5 border border-[#EBEBEB] hover:border-neutral-300 hover:bg-neutral-50 rounded text-[12px] font-medium text-[#111111] transition-colors bg-white">
-                    <svg id="refresh-icon" class="transition-transform duration-500" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
-                    </svg>
-                    <span>Refresh</span>
-                </button>
-            </div>
-        </header>
-
         <!-- Main Scrollable Content -->
         <main class="flex-1 px-6 lg:px-8 py-6 max-w-[1600px] w-full mx-auto space-y-10 pb-24">
 
@@ -112,8 +94,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                     <h1 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
                         <span class="text-neutral-400 font-normal tracking-tighter">//</span> Overview
                     </h1>
-                    <div class="text-[11px] font-mono uppercase tracking-wider text-neutral-400">
-                        LIVE · 24H WINDOW
+                    <div class="flex items-center gap-3">
+                        <div class="text-[11px] font-mono uppercase tracking-wider text-neutral-400">
+                            LIVE · 24H WINDOW
+                        </div>
+                        <button id="refresh-btn" onclick="refreshDashboard()" class="h-8 px-3 flex items-center gap-1.5 border border-[#EBEBEB] hover:border-neutral-300 hover:bg-neutral-50 rounded text-[12px] font-medium text-[#111111] transition-colors bg-white">
+                            <svg id="refresh-icon" class="transition-transform duration-500" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+                            </svg>
+                            <span>Refresh</span>
+                        </button>
                     </div>
                 </div>
 
