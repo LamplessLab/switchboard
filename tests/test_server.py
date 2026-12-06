@@ -361,3 +361,70 @@ def test_pricing_uses_user_override(
     }
     tokens_in, tokens_out, cost = _estimate_request_cost(config, payload, "cheap-model")
     assert cost == pytest.approx(tokens_in * 1.0 / 1e6 + tokens_out * 4.0 / 1e6)
+
+
+def test_price_override_accepts_admin_token_in_keys_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In keys mode the admin token unlocks the price editor via ?token= (not a user key)."""
+    from switchboard.price_overrides import load_overrides
+
+    target = tmp_path / "price_overrides.json"
+    monkeypatch.setenv("SWITCHBOARD_PRICE_OVERRIDES", str(target))
+    transport = FakeTransport()
+    config = ProxyConfig(
+        providers=PROVIDERS,
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        env={"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": "sk-bravo"},
+        timeout_s=10.0,
+        auth_mode="keys",
+        keys_file=str(tmp_path / "keys.json"),
+    )
+    from switchboard.auth import KeyStore
+
+    keys_file = tmp_path / "keys.json"
+    store = KeyStore(keys_file)
+    issued = store.issue("alice")
+    store.close()
+    USER_KEY = issued.plaintext
+    config.key_store = None  # server opens the file lazily
+    server = make_server(("127.0.0.1", 0), config, transport=transport)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://{server.server_address[0]}:{server.server_address[1]}"
+    try:
+        # admin token via query string works
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices?token={TOKEN}",
+            {"model": "cheap-model", "in": 0.75, "out": 3.0},
+        )
+        assert status == 200, payload
+        assert load_overrides(target) == {
+            "cheap-model": {"in": 0.75, "out": 3.0}
+        }
+        # a real user key also works
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices",
+            {"model": "cheap-model", "in": 0.5, "out": 2.0},
+            auth="Bearer " + USER_KEY,
+        )
+        assert status == 200, payload
+        assert load_overrides(target) == {
+            "cheap-model": {"in": 0.5, "out": 2.0}
+        }
+        # unknown token rejected
+        status, payload = _request(
+            "POST",
+            f"{base}/dashboard/prices?token=wrong-token",
+            {"model": "cheap-model", "in": 0.5, "out": 2.0},
+        )
+        assert status == 401
+        _assert_unauthorized(payload)
+    finally:
+        server.shutdown()
+        server.server_close()

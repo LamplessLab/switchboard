@@ -974,13 +974,48 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, {"ok": True, "model": model, "overrides": overrides})
         self._log_request(klass="text", outcome="ok")
 
+    def _handle_dashboard_write(self) -> None:
+        """Auth + dispatch for POST /dashboard/prices.
+
+        Mirrors the dashboard GET routes' auth (PLAN 9.2): in keys mode the
+        admin token is not a user key, so it is accepted directly, via
+        Bearer header or ``?token=``; user keys also work.
+        """
+        presented = _extract_bearer(self.headers.get("Authorization"))
+        token = presented if presented is not None else _query_token(self.path)
+        if self.config.auth_mode == AUTH_MODE_KEYS:
+            store = self._store()
+            user = None if store is None or token is None else store.resolve(token)
+            if (
+                user is None
+                and token is not None
+                and _token_matches(token, _expected_token(self.config.env))
+            ):
+                user = "admin"
+            self.config.current_user = user
+            authorized = user is not None
+        else:
+            authorized = self._authorized(presented)
+        if not authorized:
+            self._log_request(klass="text", outcome="denied")
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                _json_error(
+                    "missing or invalid API key",
+                    "invalid_request_error",
+                    code="invalid_api_key",
+                ),
+            )
+            return
+        self._handle_price_override()
+
     def do_POST(self) -> None:
         self._begin_request()
+        if self.path.split("?", 1)[0].rstrip("/") == "/dashboard/prices":
+            self._handle_dashboard_write()
+            return
         if not self._authorized():
             self._log_request(klass="text", outcome="denied")
-            return
-        if self.path.rstrip("/") == "/dashboard/prices":
-            self._handle_price_override()
             return
         if self.path.rstrip("/") != "/v1/chat/completions":
             self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
