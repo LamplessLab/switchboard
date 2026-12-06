@@ -606,6 +606,42 @@ def _http_transport(
         return 502, {"error": {"message": str(exc)[:500], "type": "upstream_error"}}
 
 
+def _extract_sse_usage(raw: bytes, fallback_in: int, fallback_out: int) -> tuple[int, int]:
+    """Best-effort token tally from a relayed SSE body.
+
+    Streaming responses relay upstream bytes verbatim, so switchboard never
+    sees the final ``usage`` chunk. The models the SSE ``data:`` events and
+    returns the last usage seen (typically the terminal usage chunk emitted
+    when ``stream_options.include_usage`` is set). Falls back to the pre-flight
+    estimates when no usage is present.
+    """
+    tok_in, tok_out = int(fallback_in), int(fallback_out)
+    if raw:
+        for line in raw.split(b"\n"):
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                continue
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                # malformed SSE chunk — skip
+                continue
+            if not isinstance(obj, dict):
+                continue
+            usage = obj.get("usage")
+            if isinstance(usage, dict):
+                pin = usage.get("prompt_tokens")
+                pout = usage.get("completion_tokens")
+                if isinstance(pin, int) and not isinstance(pin, bool):
+                    tok_in = pin
+                if isinstance(pout, int) and not isinstance(pout, bool):
+                    tok_out = pout
+    return tok_in, tok_out
+
+
 def _normalize_upstream_response(payload: dict[str, Any], model_name: str) -> dict[str, Any]:
     # Ensure minimal OpenAI-shaped response fields exist.
     out = dict(payload)
@@ -1178,6 +1214,11 @@ class _Handler(BaseHTTPRequestHandler):
             # Streaming: forward the client's stream flag so SSE is relayed
             # end-to-end; non-stream requests keep the transport's JSON path.
             forward["stream"] = bool(payload.get("stream"))
+            # Ask upstreams to include usage in the terminal SSE chunk so the
+            # router can record real token counts instead of pre-flight
+            # estimates. OpenAI-compatible upstreams accept this on streams.
+            if forward["stream"]:
+                forward.setdefault("stream_options", {})["include_usage"] = True
 
             attempt_started = time.perf_counter()
             try:
@@ -1288,13 +1329,15 @@ class _Handler(BaseHTTPRequestHandler):
                         now=self.config.now(),
                     )
                 self._send_stream_bytes(upstream)
+                tok_in, tok_out = _extract_sse_usage(upstream, tokens_in, tokens_out)
                 self._log_request(
                     klass=klass,
                     outcome="ok" if status < 400 else "error",
                     chosen_provider=chosen_provider,
                     chosen_model=chosen_model,
                     spend_usd=projected,
-                    tokens_in=tokens_in,
+                    tokens_in=tok_in,
+                    tokens_out=tok_out,
                     stream=True,
                 )
                 return
