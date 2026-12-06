@@ -356,10 +356,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
         });
       }
+      var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "siliconflow": "SiliconFlow" };
+      function providerLabel(p) { return PROVIDER_LABELS[p] || p; }
 
       // ---- Overview numbers ----
       setText("req-24h", String(total));
-      setText("req-1h", "1H: " + String(data.requests_last_1h));
+      setText("req-1h", String(data.requests_last_1h));
       setText("tokens-24h", fmtTok(data.tokens_total_24h));
       setText("tokens-split", "in " + fmtTok(data.tokens_in_24h) + " \u00b7 out " + fmtTok(data.tokens_out_24h));
       setText("spend-today", fmtMoney(data.spend_today));
@@ -441,8 +443,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         var pool = data.all_models || [];
         var poolTotal = pool.reduce(function (a, m) { return a + (m.requests || 0); }, 0);
         var providerColor = { "nvidia-nim": "bg-[#8E6FF7]", "meridian": "bg-[#5DD1B8]", "siliconflow": "bg-[#E99F61]" };
-        var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "siliconflow": "SiliconFlow" };
-        function providerLabel(p) { return PROVIDER_LABELS[p] || p; }
         var groups = {};
         pool.forEach(function (m) {
           (groups[m.provider] = groups[m.provider] || []).push(m);
