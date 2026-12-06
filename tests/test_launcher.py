@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from switchboard import launcher
 from switchboard.cli import main
 from switchboard.config import load_config
-from switchboard.providers import ValidationError
+from switchboard.providers import Model, Provider, ValidationError
 from switchboard.server import ProxyConfig
 
 VALID = {
@@ -123,3 +124,81 @@ def test_invalid_config_fails_closed(tmp_path: Path, change: str, error: str) ->
 
     with pytest.raises(ValidationError, match=error):
         load_config(_write_config(tmp_path, config), env=env)
+
+
+def _probe_config(model_map: dict[str, list[str]]) -> ProxyConfig:
+    providers = [
+        Provider(
+            name=name,
+            kind="remote",
+            base_url=f"https://{name}.example/v1",
+            models=tuple(Model(name) for name in models),
+            cost_tier="free",
+        )
+        for name, models in model_map.items()
+    ]
+    return ProxyConfig(providers=providers, sheet={})
+
+
+def _fail_probe(key: str) -> list[dict[str, object]]:
+    return [
+        {
+            "provider": "openrouter",
+            "model": "ernie-5.5-flash-preview:free",
+            "model_key": key,
+            "status": "error",
+            "error_class": "upstream_4xx",
+            "reason": "free-models-per-day",
+            "checked_at": time.time(),
+        }
+    ]
+
+
+def test_quarantine_disables_model_but_keeps_provider(monkeypatch):
+    monkeypatch.setattr(
+        launcher,
+        "probe_models",
+        lambda _plan: _fail_probe("openrouter/ernie-5.5-flash-preview:free"),
+    )
+    monkeypatch.setattr(launcher, "_write_catalog_report", lambda *_a: None)
+
+    config = _probe_config({"openrouter": ["ernie-5.5-flash-preview:free"], "local": ["model-a"]})
+    launcher._probe_and_quarantine(config)
+
+    openrouter = config.providers[0]
+    assert openrouter.name == "openrouter"
+    model = openrouter.models[0]
+    assert model.name == "ernie-5.5-flash-preview:free"
+    assert model.enabled is False
+    # Provider is still in the pool → dashboard keeps listing it.
+    assert sorted(p.name for p in config.providers) == ["local", "openrouter"]
+
+    # Healthy provider untouched.
+    local = next(p for p in config.providers if p.name == "local")
+    assert local.models[0].enabled is True
+
+
+def test_all_models_quarantine_leaves_pool_untouched(monkeypatch):
+    monkeypatch.setattr(
+        launcher,
+        "probe_models",
+        lambda _plan: [
+            {
+                "provider": "openrouter",
+                "model": "m1",
+                "model_key": "openrouter/m1",
+                "status": "error",
+                "error_class": "upstream_4xx",
+                "reason": "free-models-per-day",
+                "checked_at": time.time(),
+            }
+        ],
+    )
+    monkeypatch.setattr(launcher, "_write_catalog_report", lambda *_a: None)
+
+    config = _probe_config({"openrouter": ["m1"]})
+    launcher._probe_and_quarantine(config)
+
+    # Fail-open: a total probe failure does not blackhole routing.
+    assert [m.name for m in config.providers[0].models] == ["m1"]
+    assert config.providers[0].models[0].enabled is True

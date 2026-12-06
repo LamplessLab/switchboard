@@ -26,24 +26,39 @@ def serve(config_path: Path | str, *, host: str = "127.0.0.1", port: int = 8000)
 
 
 def _probe_and_quarantine(config: ProxyConfig) -> None:
-    """Probe after bind, then atomically update providers for later requests."""
+    """Probe after bind, then atomically update providers for later requests.
+
+    A quarantined model stays in the configured pool marked
+    ``enabled=False`` instead of being removed: routing skips it and
+    ``/v1/models`` hides it, while the dashboard and the management API
+    still list it with its off state. Removing a model outright would
+    erase the provider from the console whenever its *last* model failed
+    the probe (``if models:``), which makes a configured upstream
+    disappear instead of reporting itself unhealthy.
+
+    When every configured model is quarantined the pool is left
+    untouched: a total probe failure (DNS, clock, network) must not
+    blackhole routing when the upstreams may in fact be healthy.
+    Quarantine is only useful while a healthy model remains.
+    """
     providers_before_probe = config.providers
     results = probe_models(build_probe_plan(providers_before_probe))
     quarantined = quarantine_plan(results)
-    if quarantined:
-        providers = []
-        for provider in providers_before_probe:
-            models = tuple(
-                model
-                for model in provider.models
-                if f"{provider.name}/{model.name}" not in quarantined
+    if quarantined and len(quarantined) < sum(
+        len(provider.models) for provider in providers_before_probe
+    ):
+        config.providers = tuple(
+            replace(
+                provider,
+                models=tuple(
+                    model
+                    if f"{provider.name}/{model.name}" not in quarantined
+                    else replace(model, enabled=False)
+                    for model in provider.models
+                ),
             )
-            if models:
-                providers.append(replace(provider, models=models))
-        # Keep serving with the configured catalog if every probe failed.
-        # Quarantine is only useful when at least one healthy model remains.
-        if providers:
-            config.providers = tuple(providers)
+            for provider in providers_before_probe
+        )
     _write_catalog_report(results, Path("data/catalog_probe.json"))
 
 

@@ -163,7 +163,16 @@ def test_build_dashboard_data_windows_models_classes_breakers() -> None:
     assert "m2" not in by_model
     by_class = {entry["class"]: entry["requests"] for entry in data["classes"]}
     assert by_class == {"default": 0, "fast": 0, "long": 0, "text": 3, "vision": 1}
-    assert data["breakers"] == [{"provider": "p1", "state": "open"}]
+    # Every configured provider is listed with routable/total counts.
+    assert data["breakers"] == [
+        {
+            "provider": "p1",
+            "models_total": 1,
+            "models_routable": 1,
+            "all_quarantined": False,
+            "state": "open",
+        }
+    ]
     assert data["spend_today"] == pytest.approx(0.03)
 
 
@@ -196,7 +205,15 @@ def test_missing_or_empty_log_renders_zeros(tmp_path: Path) -> None:
     assert missing["models"] == [
         {"model": "m1", "requests": 0, "avg_latency_ms": 0.0, "success_rate": 0.0, "tokens": 0}
     ]
-    assert missing["breakers"] == [{"provider": "p1", "state": "healthy"}]
+    assert missing["breakers"] == [
+        {
+            "provider": "p1",
+            "models_total": 1,
+            "models_routable": 1,
+            "all_quarantined": False,
+            "state": "healthy",
+        }
+    ]
     assert all(entry["requests"] == 0 for entry in missing["classes"])
 
     empty = tmp_path / "empty.jsonl"

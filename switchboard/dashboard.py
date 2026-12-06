@@ -410,19 +410,23 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       setText("limit-success-pct2", Math.round(successRate * 100) + "%");
       setText("limit-success-note", Math.round(successRate * 100) + "% ok / total, last 24h");
 
-      // ---- Breakers ----
+      // ---- Breakers (binary status: available / not available) ----
       (function () {
         var grid = document.getElementById("breaker-grid");
         if (!grid) { return; }
         grid.innerHTML = (data.breakers || []).map(function (b) {
-          var state = String(b.state).toLowerCase();
-          var pill = state === "healthy" ? "text-[#2F9E66] bg-[#EDF9F2] border-[#C6EED8]"
-            : state === "open" ? "text-[#B91C1C] bg-[#FDF3F3] border-[#F5D3D3]"
-            : "text-[#B45309] bg-[#FDF6EB] border-[#F3DDC0]";
+          var down = Boolean(b.all_quarantined) || String(b.state).toLowerCase() === "open";
+          var label = down ? "not available" : "available";
+          var pill = down ? "text-[#B91C1C] bg-[#FDF3F3] border-[#F5D3D3]"
+            : "text-[#2F9E66] bg-[#EDF9F2] border-[#C6EED8]";
+          var dot = down ? "bg-[#B91C1C]" : "bg-brandGreen";
+          var total = b.models_total || 0;
+          var routable = b.models_routable || 0;
+          var countLabel = total ? " \u00b7 " + routable + "/" + total + " models" : "";
           return "<div class='corner-frame p-3 flex items-center gap-2 text-[12px]'>" +
-            "<span class='w-1.5 h-1.5 rounded-full " + (state === "healthy" ? "bg-brandGreen" : state === "open" ? "bg-[#B91C1C]" : "bg-[#E99F61]") + "'></span>" +
-            "<span class='flex-1 truncate font-medium'>" + esc(providerLabel(b.provider)) + "</span>" +
-            "<span class='text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[2px] border " + pill + "'>" + esc(state) + "</span></div>";
+            "<span class='w-1.5 h-1.5 rounded-full " + dot + "'></span>" +
+            "<span class='flex-1 truncate font-medium'>" + esc(providerLabel(b.provider)) + countLabel + "</span>" +
+            "<span class='text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[2px] border " + pill + "'>" + esc(label) + "</span></div>";
         }).join("");
       })();
 
@@ -463,9 +467,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               segs += "<span class='h-[6px] flex-1 rounded-[1px] " + (i < filled ? color : "bg-[#F2F2F4]") + "'></span>";
             }
             var tier = m.tier || "";
+            var availTag = m.enabled === false
+              ? "<span class='ml-1 text-[9.5px] uppercase tracking-wider text-[#B91C1C]'>not available</span>"
+              : "";
             html += "<tr class='hover:bg-neutral-50/70 transition-colors'>" +
               "<td class='py-3 px-4 border-r border-[#EBEBEB]'>" +
-                "<div class='font-medium text-[#111111]'>" + esc(m.model) + "</div>" +
+                "<div class='font-medium text-[#111111]'>" + esc(m.model) + availTag + "</div>" +
                 "<div class='text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 mt-0.5'>" + esc(providerLabel(prov)) + " · " + esc(tier) + " · r" + (m.rank || 0) + "</div>" +
               "</td>" +
               "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111]'>" + (m.requests || 0).toLocaleString("en-US") + "</td>" +
@@ -903,6 +910,7 @@ def build_dashboard_data(
                 "rank": int(getattr(model, "rank", 0) or 0),
                 "capabilities": sorted(getattr(model, "capabilities", ())),
                 "context_window": getattr(model, "context_window", None),
+                "enabled": bool(getattr(model, "enabled", True)),
                 "requests": requests,
                 "avg_latency_ms": avg_latency_ms,
                 "success_rate": success_rate,
@@ -957,13 +965,20 @@ def build_dashboard_data(
         )
 
     # Breakers: one entry per configured upstream provider (ignore model-level keys).
-    provider_names = [p.name for p in providers]
+    # Every configured provider is listed even when a probe quarantined all of
+    # its models, so an unconfigured-looking blank in the Providers grid always
+    # means "not in the config", never "configured but unhealthy".
     breakers: list[dict[str, Any]] = []
-    for name in provider_names:
-        state = breaker_states.get(name, BreakerState())
+    for provider in providers:
+        state = breaker_states.get(provider.name, BreakerState())
+        provider_models = list(provider.models)
+        routable = sum(1 for model in provider_models if getattr(model, "enabled", True))
         breakers.append(
             {
-                "provider": name,
+                "provider": provider.name,
+                "models_total": len(provider_models),
+                "models_routable": routable,
+                "all_quarantined": bool(provider_models) and routable == 0,
                 "state": breaker_state_label(
                     state,
                     current,
