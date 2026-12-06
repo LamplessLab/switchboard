@@ -755,6 +755,7 @@ class _Handler(BaseHTTPRequestHandler):
             now=config.now(),
             failure_threshold=config.breaker_failure_threshold,
             cooldown_s=config.breaker_cooldown_s,
+            ceiling_usd=config.ceiling_usd,
         )
 
     def _send_rate_limit(self, exc: UserSpendError) -> None:

@@ -30,7 +30,7 @@ from typing import Any
 
 from switchboard.availability import BreakerState, breaker_transition
 from switchboard.price_overrides import load_overrides
-from switchboard.providers import CAPABILITY_CLASSES, Provider
+from switchboard.providers import CAPABILITY_CLASSES, Model, Provider
 from switchboard.routing_log import OUTCOMES
 
 LOG_PATH_ENV = "SWITCHBOARD_LOG_FILE"
@@ -86,7 +86,7 @@ __CSS__
     <div class="kpi-label">SPEND TODAY</div>
     <div class="kpi-value" id="spend-today">__SPEND__</div>
     <div class="segbar orange kpi-seg" id="spend-seg"></div>
-    <div class="kpi-note">USD estimated &middot; ceiling $50 / 24h</div>
+    <div class="kpi-note" id="spend-note">CNY estimated &middot; ceiling ¥360 / 24h</div>
   </div>
 </section>
 <section class="charts">
@@ -116,16 +116,25 @@ __CSS__
   <div id="top-models"></div>
 </section>
 <section class="panel">
+  <h2><span class="slashes">//</span>ALL MODELS <span class="hint">full configured pool · provider &middot; rank</span></h2>
+  <div class="amhead">
+    <span>Model</span><span>Provider</span><span>Tier</span><span>Rank</span>
+    <span>Caps</span><span>Ctx</span><span style='text-align:right'>Runs</span>
+    <span style='text-align:right'>Tokens</span><span style='text-align:right'>Success</span><span>Health</span>
+  </div>
+  <div id="all-models">__ALL_MODELS_ROWS__</div>
+</section>
+<section class="panel">
   <h2><span class="slashes">//</span>CALL HISTORY <span class="hint">last 50 requests</span></h2>
   <div class="hist-box" id="call-history"></div>
 </section>
 <section class="panel prices-panel">
-  <h2><span class="slashes">//</span>PRICE OVERRIDES <span class="hint">USD per 1M tokens · user-set</span></h2>
+  <h2><span class="slashes">//</span>PRICE OVERRIDES <span class="hint">CNY per 1M tokens · user-set</span></h2>
   <div id="overrides-list"></div>
   <form id="price-form" class="price-form">
     <input id="po-model" type="text" placeholder="model (vendor/Name)" autocomplete="off">
-    <input id="po-in" type="number" step="any" min="0" placeholder="in $/M">
-    <input id="po-out" type="number" step="any" min="0" placeholder="out $/M">
+    <input id="po-in" type="number" step="any" min="0" placeholder="in ¥/M">
+    <input id="po-out" type="number" step="any" min="0" placeholder="out ¥/M">
     <button type="submit" id="po-save">SAVE</button>
   </form>
   <div class="form-note" id="po-status"></div>
@@ -160,6 +169,11 @@ const DASHBOARD_DATA = __DATA__;
     return String(n);
   }
   var data = DASHBOARD_DATA;
+  var RATE = Number(data.usd_to_cny) || 7.2;
+  var CEILING = Number(data.ceiling_usd) || 50;
+  function fmtMoney(usd) {
+    return "¥" + (Number(usd) * RATE).toFixed(2);
+  }
 
   function setText(id, text) {
     var node = document.getElementById(id);
@@ -167,7 +181,8 @@ const DASHBOARD_DATA = __DATA__;
   }
   setText("req-1h", String(data.requests_last_1h));
   setText("req-24h", String(data.requests_last_24h));
-  setText("spend-today", data.spend_today.toFixed(4) + " USD");
+  setText("spend-today", fmtMoney(data.spend_today));
+  setText("spend-note", "CNY estimated · ceiling ¥" + Math.round(CEILING * RATE) + " / 24h");
   setText("auth-mode", data.auth_mode);
   setText("tokens-24h", fmtTok(data.tokens_total_24h));
   setText("tokens-split", "in " + fmtTok(data.tokens_in_24h) + " \u00b7 out " + fmtTok(data.tokens_out_24h));
@@ -185,7 +200,6 @@ const DASHBOARD_DATA = __DATA__;
   (function () {
     var seg = document.getElementById("spend-seg");
     if (!seg) { return; }
-    var CEILING = 50;
     var pct = Math.min(100, (Number(data.spend_today) || 0) / CEILING * 100);
     var n = 20, lit = Math.round(pct / 100 * n), html = "";
     for (var i = 0; i < n; i++) {
@@ -408,7 +422,7 @@ const DASHBOARD_DATA = __DATA__;
       var ok = r.outcome === "ok";
       html += "<tr>" +
         "<td class='mono'>" + time + "</td>" +
-        "<td class='mono'>$" + Number(r.spend_usd).toFixed(4) + "</td>" +
+        "<td class='mono'>" + fmtMoney(r.spend_usd) + "</td>" +
         "<td class='mono'>" + fmtTok(r.tokens_in) + "</td>" +
         "<td class='mono'>" + fmtTok(r.tokens_out) + "</td>" +
         "<td class='mono'>" + fmtMs(r.latency_ms) + "</td>" +
@@ -428,8 +442,8 @@ const DASHBOARD_DATA = __DATA__;
         ? overrides.map(function (o) {
             return "<div class='orow'><span class='oname' title='" + o.model + "'>" +
               o.model + "</span>" +
-              "<span class='oprice mono'>in $" + Number(o.in).toFixed(4) +
-              " &middot; out $" + Number(o.out).toFixed(4) + " / 1M</span></div>";
+              "<span class='oprice mono'>in " + fmtMoney(o.in) +
+              " &middot; out " + fmtMoney(o.out) + " / 1M</span></div>";
           }).join("")
         : "<div class='empty'>no user-set prices — sheet prices apply</div>";
     }
@@ -439,13 +453,16 @@ const DASHBOARD_DATA = __DATA__;
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       var model = document.getElementById("po-model").value.trim();
-      var usdIn = parseFloat(document.getElementById("po-in").value);
-      var usdOut = parseFloat(document.getElementById("po-out").value);
-      if (!model || !isFinite(usdIn) || !isFinite(usdOut) || usdIn < 0 || usdOut < 0) {
+      var cnyIn = parseFloat(document.getElementById("po-in").value);
+      var cnyOut = parseFloat(document.getElementById("po-out").value);
+      if (!model || !isFinite(cnyIn) || !isFinite(cnyOut) || cnyIn < 0 || cnyOut < 0) {
         status.textContent = "// model + in/out price required (>= 0)";
         status.className = "form-note bad";
         return;
       }
+      // Editor is CNY by default; the price sheet stores USD.
+      var usdIn = cnyIn / RATE;
+      var usdOut = cnyOut / RATE;
       var token = "";
       try {
         token = new URLSearchParams(window.location.search).get("token") || "";
@@ -744,6 +761,45 @@ main { max-width: 1160px; margin: 0 auto; padding: 2rem 1.5rem 4.5rem; }
 .tmeta { text-align: right; color: var(--faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 .empty { color: var(--faint); font-size: 0.76rem; padding: 0.8rem 0; }
 
+/* ---- all-models (full pool) table ---- */
+.amhead, .amrow {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.8fr) 92px 56px 46px 108px 78px 60px 72px 58px 84px;
+  gap: 0.85rem; align-items: center;
+}
+.amhead {
+  padding: 0 0.35rem 0.6rem;
+  font-size: 0.62rem; font-weight: 700; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--faint);
+  border-bottom: 1px solid var(--line);
+}
+.amrow {
+  padding: 0.55rem 0.35rem;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 0.78rem;
+}
+.amrow:last-child { border-bottom: none; }
+.amrow:hover { background: var(--line-soft); }
+.am-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500;
+}
+.am-prov, .am-ctx, .am-caps, .am-rank { color: var(--dim); font-size: 0.74rem; }
+.am-rank, .am-runs, .am-tok, .am-success { text-align: right; font-variant-numeric: tabular-nums; }
+.am-tier {
+  font-family: var(--mono); font-size: 0.68rem;
+  padding: 0.12rem 0.4rem; border-radius: 6px;
+  text-align: center; width: fit-content;
+}
+.am-tier.free { color: var(--ok); background: #eff7f4; }
+.am-tier.cheap { color: var(--warn); background: #fdf6eb; }
+.am-tier.mid { color: var(--accent); background: var(--accent-soft); }
+.am-tier.premium { color: var(--bad); background: #fdf3f3; }
+.am-health { font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; }
+.am-health.ok { color: var(--ok); }
+.am-health.bad { color: var(--bad); }
+.am-health.warn { color: var(--warn); }
+
 /* ---- chips ---- */
 .chips { display: flex; flex-wrap: wrap; gap: 0.55rem; }
 .chip {
@@ -964,6 +1020,38 @@ def breaker_state_label(
     return "healthy"
 
 
+def _usd_to_cny() -> float:
+    """USD→CNY rate for the dashboard's default CNY display.
+
+    Resolution order: an explicit ``SWITCHBOARD_USD_TO_CNY`` env override, then
+    a live fetch from open.er-api.com when ``SWITCHBOARD_LIVE_RATE`` is set
+    (production), else the fixed 7.2 fallback. Tests stay hermetic by default.
+    """
+    override = os.environ.get("SWITCHBOARD_USD_TO_CNY")
+    if override:
+        try:
+            value = float(override)
+            if 1.0 < value < 30.0:
+                return value
+        except ValueError:
+            pass
+    if not os.environ.get("SWITCHBOARD_LIVE_RATE"):
+        return 7.2
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(
+            "https://open.er-api.com/v6/latest/USD", timeout=2.5
+        ) as resp:
+            body = json.load(resp)
+        rate = float(body["rates"]["CNY"])
+        if 1.0 < rate < 30.0:
+            return rate
+    except Exception:
+        pass
+    return 7.2
+
+
 def build_dashboard_data(
     records: Iterable[RequestRecord],
     *,
@@ -973,7 +1061,8 @@ def build_dashboard_data(
     now: Clock | float,
     failure_threshold: int = 3,
     cooldown_s: float = 30.0,
-) -> dict[str, Any]:
+    ceiling_usd: float = 50.0,
+    ) -> dict[str, Any]:
     """Aggregate request records into the dashboard snapshot."""
     current = _resolve_now(now)
     record_list = list(records)
@@ -999,18 +1088,21 @@ def build_dashboard_data(
     tokens_in_24h, tokens_out_24h = _tokens(recs_24h)
     tokens_in_day, tokens_out_day = _tokens(recs_day)
 
-    # Models: only the currently configured pool is shown (provider order,
-    # then model order). Models that appear in the log but are no longer
-    # configured are intentionally hidden — the dashboard reflects what the
-    # router can serve today, not stale traffic from a previous pool.
-    model_names: list[str] = []
+    # Full configured pool, with provider context per model. Models that appear
+    # in the log but are no longer configured are intentionally hidden — the
+    # dashboard reflects what the router can serve today, not stale traffic.
+    pool: list[tuple[Provider, Model]] = []
+    seen: set[str] = set()
     for provider in providers:
         for model in provider.models:
-            if model.name not in model_names:
-                model_names.append(model.name)
+            if model.name not in seen:
+                seen.add(model.name)
+                pool.append((provider, model))
 
     models: list[dict[str, Any]] = []
-    for name in model_names:
+    all_models: list[dict[str, Any]] = []
+    for provider, model in pool:
+        name = model.name
         group = [record for record in record_list if record.model == name]
         requests = len(group)
         group_tokens_in = sum(record.tokens_in for record in group)
@@ -1029,6 +1121,26 @@ def build_dashboard_data(
                 "avg_latency_ms": avg_latency_ms,
                 "success_rate": success_rate,
                 "tokens": group_tokens_in + group_tokens_out,
+            }
+        )
+        all_models.append(
+            {
+                "model": name,
+                "provider": provider.name,
+                "tier": provider.cost_tier,
+                "rank": int(getattr(model, "rank", 0) or 0),
+                "capabilities": sorted(getattr(model, "capabilities", ())),
+                "context_window": getattr(model, "context_window", None),
+                "requests": requests,
+                "avg_latency_ms": avg_latency_ms,
+                "success_rate": success_rate,
+                "tokens": group_tokens_in + group_tokens_out,
+                "health": breaker_state_label(
+                    breaker_states.get(provider.name, BreakerState()),
+                    current,
+                    failure_threshold=failure_threshold,
+                    cooldown_s=cooldown_s,
+                ),
             }
         )
 
@@ -1132,9 +1244,13 @@ def build_dashboard_data(
         "tokens_out_today": tokens_out_day,
         "tokens_total_today": tokens_in_day + tokens_out_day,
         "models": models,
+        "all_models": all_models,
         "classes": classes,
         "breakers": breakers,
         "spend_today": spend_today,
+        "currency": "CNY",
+        "usd_to_cny": _usd_to_cny(),
+        "ceiling_usd": ceiling_usd,
     }
 
 
@@ -1147,6 +1263,7 @@ def collect_dashboard_data(
     now: Clock | float,
     failure_threshold: int = 3,
     cooldown_s: float = 30.0,
+    ceiling_usd: float = 50.0,
 ) -> dict[str, Any]:
     """Load the request log (if any) and aggregate the snapshot."""
     records = load_rows(log_path)
@@ -1158,6 +1275,7 @@ def collect_dashboard_data(
         now=now,
         failure_threshold=failure_threshold,
         cooldown_s=cooldown_s,
+        ceiling_usd=ceiling_usd,
     )
 
 
@@ -1197,6 +1315,45 @@ def _breaker_rows(breakers: Sequence[Mapping[str, Any]]) -> list[str]:
     return rows
 
 
+def _fmt_tok(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(n)
+
+
+def _all_model_rows(all_models: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Server-rendered rows for the ALL MODELS table (full configured pool)."""
+    rows: list[str] = []
+    for entry in sorted(
+        all_models, key=lambda m: (str(m["provider"]), -int(m.get("rank") or 0))
+    ):
+        ctx = entry.get("context_window") or "—"
+        if isinstance(ctx, int):
+            ctx = f"{ctx:,}"
+        caps = ", ".join(entry.get("capabilities") or []) or "—"
+        health = str(entry.get("health") or "healthy")
+        hcls = "ok" if health == "healthy" else ("bad" if health == "open" else "warn")
+        rows.append(
+            "<div class='amrow'>"
+            f"<span class='am-name' title='{escape(str(entry['model']))}'>"
+            f"{escape(str(entry['model']))}</span>"
+            f"<span class='am-prov'>{escape(str(entry['provider']))}</span>"
+            f"<span class='am-tier {escape(str(entry['tier']))}'>"
+            f"{escape(str(entry['tier']))}</span>"
+            f"<span class='am-rank'>{int(entry['rank'])}</span>"
+            f"<span class='am-caps'>{escape(caps)}</span>"
+            f"<span class='am-ctx'>{escape(str(ctx))}</span>"
+            f"<span class='am-runs'>{int(entry['requests'])}</span>"
+            f"<span class='am-tok'>{_fmt_tok(int(entry['tokens']))}</span>"
+            f"<span class='am-success'>{float(entry['success_rate']):.0%}</span>"
+            f"<span class='am-health {hcls}'>{health}</span>"
+            "</div>"
+        )
+    return rows
+
+
 def render_dashboard_html(data: Mapping[str, Any]) -> str:
     """Render the single self-contained HTML page for a snapshot."""
     models = data.get("models") or []
@@ -1207,6 +1364,8 @@ def render_dashboard_html(data: Mapping[str, Any]) -> str:
         "__REQ_1H__": str(data.get("requests_last_1h", 0)),
         "__REQ_24H__": str(data.get("requests_last_24h", 0)),
         "__MODELS_ROWS__": "\n".join(_model_rows(models)),
+        "__ALL_MODELS_ROWS__": "\n".join(_all_model_rows(data.get("all_models") or []))
+        or "<div class='empty'>no models configured</div>",
         "__CLASSES_ROWS__": "\n".join(_class_rows(classes)),
         "__BREAKERS_ROWS__": "\n".join(_breaker_rows(breakers)),
         "__SPEND__": f"{float(data.get('spend_today', 0.0)):.4f}",
