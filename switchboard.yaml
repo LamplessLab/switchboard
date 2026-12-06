@@ -1,46 +1,80 @@
-# Sample switchboard configuration. All values are dummies.
-#
-# Any string value may reference an environment variable as ${NAME}; it is
-# resolved at load time and the load fails closed if the variable is unset.
-# A provider authenticates either by key_env (the NAME of an env var holding
-# the key) or by an inline api_key (typically a ${NAME} reference).
-
 providers:
-  - name: deepseek
-    kind: remote
-    base_url: https://api.deepseek.com/v1
-    cost_tier: cheap
-    key_env: DEEPSEEK_API_KEY
-    models:
-      - name: deepseek-v4-flash
-        capabilities: [text, fast]
-      - name: deepseek-v4-vision
-        capabilities: [text, vision, long]
-
-  - name: openrouter
-    kind: remote
-    base_url: https://openrouter.ai/api/v1
-    cost_tier: mid
-    api_key: ${SWITCHBOARD_KEY_X}
-    models:
-      - name: anthropic/claude-4.5-sonnet
-        capabilities: [text, long]
-      - name: openai/gpt-5
-        capabilities: [text, vision]
-
-  - name: ollama
-    kind: local
-    base_url: http://localhost:11434/v1
-    cost_tier: free
-    models:
-      - name: qwen3-8b
-        capabilities: [text, default]
-
+- name: meridian
+  kind: remote
+  base_url: https://api.inceptionlabs.ai/v1
+  cost_tier: free
+  key_env: MERIDIAN_API_KEY
+  models:
+  - name: mercury-3
+    capabilities:
+    - text
+    - default
+    context_window: 8192
+    rank: 86
+- name: nvidia-nim
+  kind: remote
+  base_url: https://integrate.api.nvidia.com/v1
+  cost_tier: free
+  key_env: NVIDIA_NIM_API_KEY
+  models:
+  - name: nvidia/nemotron-3.5-super-vl-120b-a12b
+    capabilities:
+    - text
+    - vision
+    - long
+    context_window: 128000
+    rank: 88
+  - name: nvidia/nemotron-3-ultra-550b-a55b
+    capabilities:
+    - text
+    - long
+    context_window: 128000
+    rank: 90
+  - name: poolside/laguna-xs-2.1
+    capabilities:
+    - text
+    - default
+    context_window: 32768
+    rank: 60
+    enabled: true
+  - name: nvidia/nemotron-3.5-lightning-30b-a3b
+    capabilities:
+    - text
+    - fast
+    context_window: 32768
+    rank: 50
+  - name: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+    capabilities:
+    - text
+    - default
+    context_window: 32768
+    rank: 45
+  - name: nvidia/nemotron-3.5-bolt-e4b
+    capabilities:
+    - text
+    - default
+    context_window: 32768
+    rank: 10
+  - name: thinkingmachines/inkling-2-small
+    capabilities:
+    - text
+    - default
+    context_window: 32768
+    rank: 40
 auth:
-  mode: single
-
+  mode: keys
+  keys_file: keys.json
 spend_caps:
-  ceiling_usd: 5.0
-  window_s: 3600
+  ceiling_usd: 50.0
+  window_s: 86400
+circuit_breaker:
+  failure_threshold: 3
+  cooldown_s: 30.0
+timeouts:
+  text: 30.0
+  vision: 45.0
+  long: 60.0
+  fast: 15.0
+  default: 30.0
 free_epsilon: 0.1
 decider_model: perplexity/pplx-decider-v1.3:free

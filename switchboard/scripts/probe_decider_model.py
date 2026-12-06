@@ -17,6 +17,8 @@ from switchboard.decider_probe import configured_model
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "switchboard.yaml"
 COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+
 def probe(model: str, api_key: str, timeout: float = 20.0) -> tuple[bool, int, str | None]:
     """Send a minimal completion and return success, latency, and error class."""
     started = time.perf_counter()

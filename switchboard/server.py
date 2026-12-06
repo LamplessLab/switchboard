@@ -45,8 +45,6 @@ from switchboard.availability import (
 )
 from switchboard.canary import CanaryMonitor
 from switchboard.configfile import (
-    add_provider,
-    remove_provider,
     set_model_enabled,
 )
 from switchboard.cost import (
@@ -1138,7 +1136,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not self.config.config_path:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                _json_error("management API disabled: no config path is bound", "invalid_request_error"),
+                _json_error(
+                    "management API disabled: no config path is bound",
+                    "invalid_request_error",
+                ),
             )
             return
         try:
@@ -1152,7 +1153,15 @@ class _Handler(BaseHTTPRequestHandler):
         except ValidationError as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, _json_error(str(exc), "server_error"))
             return
-        self._send_json(HTTPStatus.OK, {"ok": True, "provider": provider_name, "model": model_name, "enabled": enabled})
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "provider": provider_name,
+                "model": model_name,
+                "enabled": enabled,
+            },
+        )
 
     def _reload_providers(self) -> None:
         """Re-parse providers from the config file and swap the live pool."""

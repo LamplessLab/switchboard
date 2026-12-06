@@ -41,9 +41,7 @@ COST_TIERS = ("free", "cheap", "mid", "premium")
 _PROVIDER_FIELDS = frozenset(
     {"name", "kind", "base_url", "models", "cost_tier", "key_env", "api_key"}
 )
-_MODEL_FIELDS = frozenset(
-    {"name", "capabilities", "context_window", "rank", "enabled"}
-)
+_MODEL_FIELDS = frozenset({"name", "capabilities", "context_window", "rank", "enabled"})
 _REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env", "api_key"}
 
 

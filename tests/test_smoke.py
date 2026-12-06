@@ -14,8 +14,9 @@ def test_cli_parses_probe():
     assert args.out == "x.json"
 
 
-def test_cli_serve_still_stub():
-    assert main(["serve"]) != 0
+def test_cli_serve_missing_config_fails() -> None:
+    # serve with a nonexistent config path must exit non-zero (not hang)
+    assert main(["serve", "--config", "/nonexistent/switchboard.yaml"]) != 0
 
 
 def test_cli_no_command_prints_help(capsys):

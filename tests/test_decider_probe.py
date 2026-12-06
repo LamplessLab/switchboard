@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from scripts.decider_health import main as health_main
 from switchboard.decider import DEFAULT_MODEL
 from switchboard.decider_probe import (
     COMPLETIONS_URL,
@@ -14,7 +15,6 @@ from switchboard.decider_probe import (
     configured_model,
     probe,
 )
-from scripts.decider_health import main as health_main
 from switchboard.scripts.probe_decider_model import configured_model as script_configured_model
 from switchboard.scripts.probe_decider_model import main as cron_main
 
@@ -110,9 +110,7 @@ def test_health_entrypoint_reads_nested_schema_and_resolves_auto(
         encoding="utf-8",
     )
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(
-        "switchboard.decider_probe.probe", lambda *args, **kwargs: "ok"
-    )
+    monkeypatch.setattr("switchboard.decider_probe.probe", lambda *args, **kwargs: "ok")
 
     assert health_main(["--config", str(config)]) == 0
     record = json.loads(capsys.readouterr().out)

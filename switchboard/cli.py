@@ -102,7 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--base-url", required=True)
     add.add_argument("--cost-tier", default="free", choices=["free", "cheap", "mid", "premium"])
     add.add_argument("--key-env")
-    add.add_argument("--models", required=True, help="model[,capability,...]; e.g. 'gpt-4o,text,vision'")
+    add.add_argument(
+        "--models",
+        required=True,
+        help="model[,capability,...] e.g. 'gpt-4o,text,vision'",
+    )
     add.add_argument("--config", default="switchboard.yaml")
     add.add_argument("--human", action="store_true")
     add.set_defaults(func=_cmd_add)
@@ -314,7 +318,10 @@ def _cmd_add(args: argparse.Namespace) -> int:
         raise ValidationError("add: at least one model slug is required")
     provider["models"] = models
     add_provider(args.config, provider)
-    _print({"ok": True, "action": "add", "provider": args.name, "models": [m["name"] for m in models]}, args.human)
+    _print(
+        {"ok": True, "action": "add", "provider": args.name, "models": [m["name"] for m in models]},
+        args.human,
+    )
     return 0
 
 
@@ -326,13 +333,19 @@ def _cmd_remove(args: argparse.Namespace) -> int:
 
 def _cmd_enable(args: argparse.Namespace) -> int:
     set_model_enabled(args.config, args.provider, args.model, enabled=True)
-    _print({"ok": True, "action": "enable", "provider": args.provider, "model": args.model}, args.human)
+    _print(
+        {"ok": True, "action": "enable", "provider": args.provider, "model": args.model},
+        args.human,
+    )
     return 0
 
 
 def _cmd_disable(args: argparse.Namespace) -> int:
     set_model_enabled(args.config, args.provider, args.model, enabled=False)
-    _print({"ok": True, "action": "disable", "provider": args.provider, "model": args.model}, args.human)
+    _print(
+        {"ok": True, "action": "disable", "provider": args.provider, "model": args.model},
+        args.human,
+    )
     return 0
 
 
