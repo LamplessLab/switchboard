@@ -956,7 +956,8 @@ def build_dashboard_data(
             }
         )
 
-    provider_names = list(dict.fromkeys([*(p.name for p in providers), *breaker_states]))
+    # Breakers: one entry per configured upstream provider (ignore model-level keys).
+    provider_names = [p.name for p in providers]
     breakers: list[dict[str, Any]] = []
     for name in provider_names:
         state = breaker_states.get(name, BreakerState())
