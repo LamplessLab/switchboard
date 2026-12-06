@@ -258,7 +258,10 @@ class RequestLogger:
 
         # Upstream status + error body snippet: only meaningful (and only
         # stored) for error records. A status outside the HTTP range is a bug,
-        # not a value to persist.
+        # not a value to persist. The status is validated even for non-error
+        # outcomes (a malformed value is a bug wherever it appears) but it is
+        # only RECORDED for error records, so ok/denied records keep the
+        # exact baseline key set.
         status_value: int | None = None
         if upstream_status is not None:
             if isinstance(upstream_status, bool) or not isinstance(upstream_status, int):
@@ -271,6 +274,8 @@ class RequestLogger:
                     f"{upstream_status!r}"
                 )
             status_value = upstream_status
+        if outcome != "error":
+            status_value = None
         snippet_value = _error_snippet(error_body) if outcome == "error" else None
 
         record: dict[str, Any] = {
