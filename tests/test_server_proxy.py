@@ -607,13 +607,18 @@ def test_open_model_breaker_is_skipped_while_sibling_routes() -> None:
         name: Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04")
         for name in ("flaky-model", "healthy-model")
     }
-    transport = FakeTransport([
-        (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
-        (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
-    ])
+    transport = FakeTransport(
+        [
+            (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
+            (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
+        ]
+    )
     server, base = _start_server(
-        providers=[provider], sheet=sheet, transport=transport,
-        breaker_failure_threshold=1, breaker_cooldown_s=60,
+        providers=[provider],
+        sheet=sheet,
+        transport=transport,
+        breaker_failure_threshold=1,
+        breaker_cooldown_s=60,
     )
     server.proxy_config.breaker_states["nim/flaky-model"] = BreakerState(
         "open", consecutive_failures=1, opened_at=server.proxy_config.now()
@@ -626,7 +631,10 @@ def test_open_model_breaker_is_skipped_while_sibling_routes() -> None:
         status, payload = _request("POST", f"{base}/v1/chat/completions", request)
         assert status == 200
         assert payload["model"] == "healthy-model"
-        assert [call.body["model"] for call in transport.calls] == ["healthy-model", "healthy-model"]
+        assert [call.body["model"] for call in transport.calls] == [
+            "healthy-model",
+            "healthy-model",
+        ]
     finally:
         server.shutdown()
         server.server_close()

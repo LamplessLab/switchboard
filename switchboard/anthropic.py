@@ -309,17 +309,27 @@ def _select_candidate(config: AnthropicConfig, payload: Mapping[str, Any]) -> Ca
             failure_threshold=config.breaker_failure_threshold,
             cooldown_s=config.breaker_cooldown_s,
         )
-        if (state.mode != "open" and not state.probe_in_flight
-                and model_state.mode != "open" and not model_state.probe_in_flight):
+        if (
+            state.mode != "open"
+            and not state.probe_in_flight
+            and model_state.mode != "open"
+            and not model_state.probe_in_flight
+        ):
             available.append(candidate)
     ranked = available
 
     if requested_name is not None:
         ranked = [c for c in ranked if c.model.name == requested_name]
         if not ranked:
-            candidate = next((c for c in _candidates_for_class(config.providers, class_name)
-                              if c.model.name == requested_name), None)
-            if candidate is not None:
+            lookup = next(
+                (
+                    c
+                    for c in _candidates_for_class(config.providers, class_name)
+                    if c.model.name == requested_name
+                ),
+                None,
+            )
+            if lookup is not None:
                 raise LookupError(f"model {requested_name!r} breaker open")
             raise LookupError(f"no model available for request (model={requested_name!r})")
     if not ranked:
@@ -337,7 +347,8 @@ def _select_candidate(config: AnthropicConfig, payload: Mapping[str, Any]) -> Ca
     assert isinstance(chosen, Candidate)
     for key in (chosen.provider, _model_breaker_key(chosen)):
         state = breaker_transition(
-            config.breaker_states.get(key, BreakerState()), now=now,
+            config.breaker_states.get(key, BreakerState()),
+            now=now,
             failure_threshold=config.breaker_failure_threshold,
             cooldown_s=config.breaker_cooldown_s,
         )
@@ -541,8 +552,10 @@ class _AnthropicHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # transport failures are fail-closed
             for key in (chosen_provider, _model_breaker_key(candidate)):
                 self.config.breaker_states[key] = breaker_transition(
-                    self.config.breaker_states.get(key, BreakerState()), now=self.config.now(),
-                    success=False, failure_threshold=self.config.breaker_failure_threshold,
+                    self.config.breaker_states.get(key, BreakerState()),
+                    now=self.config.now(),
+                    success=False,
+                    failure_threshold=self.config.breaker_failure_threshold,
                     cooldown_s=self.config.breaker_cooldown_s,
                 )
             self._send_error(
@@ -554,8 +567,10 @@ class _AnthropicHandler(BaseHTTPRequestHandler):
 
         for key in (chosen_provider, _model_breaker_key(candidate)):
             self.config.breaker_states[key] = breaker_transition(
-                self.config.breaker_states.get(key, BreakerState()), now=self.config.now(),
-                success=status < 500, failure_threshold=self.config.breaker_failure_threshold,
+                self.config.breaker_states.get(key, BreakerState()),
+                now=self.config.now(),
+                success=status < 500,
+                failure_threshold=self.config.breaker_failure_threshold,
                 cooldown_s=self.config.breaker_cooldown_s,
             )
 
