@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from switchboard.decider_probe import COMPLETIONS_URL, classify_status, probe
+from switchboard.decider import DEFAULT_MODEL
+from switchboard.decider_probe import COMPLETIONS_URL, classify_status, configured_model, probe
 
 
 @pytest.mark.parametrize(
@@ -36,3 +37,17 @@ def test_probe_maps_transport_errors_and_missing_key_to_other() -> None:
 
     assert probe("test-key", transport=broken) == "other"
     assert probe("") == "other"
+
+
+def test_configured_model_reads_nested_schema_and_resolves_auto(tmp_path: Any) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("decision_model:\n  model: auto\n  provider: openrouter\n  enabled: true\n")
+
+    assert configured_model(path) == (DEFAULT_MODEL, "openrouter", True)
+
+
+def test_configured_model_falls_back_to_legacy_flat_key(tmp_path: Any) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("decider_model: legacy/model\n")
+
+    assert configured_model(path) == ("legacy/model", "openrouter", True)

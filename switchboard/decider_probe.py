@@ -5,16 +5,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from .decider import API_KEY_ENV, DEFAULT_MODEL
 
 COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
 TIMEOUT_S = 20.0
+DEFAULT_CONFIG = Path(os.environ.get("SWITCHBOARD_CONFIG", "switchboard.yaml"))
 
 ProbeTransport = Callable[[str, dict[str, str], dict[str, Any], float], int]
 
@@ -63,16 +66,46 @@ def probe(
     return classify_status(status)
 
 
+def configured_model(config_path: Path) -> tuple[str, str, bool]:
+    """Read decision model settings, with compatibility for the old flat key."""
+    document = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(document, dict):
+        raise ValueError("config must be a mapping")
+    settings = document.get("decision_model")
+    if not isinstance(settings, dict):
+        model = document.get("decider_model", DEFAULT_MODEL)
+        provider, enabled = "openrouter", True
+    else:
+        model = settings.get("model", DEFAULT_MODEL)
+        provider = settings.get("provider", "openrouter")
+        enabled = settings.get("enabled", True)
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("decision model must be a non-empty string")
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("decision model provider must be a non-empty string")
+    if not isinstance(enabled, bool):
+        raise ValueError("decision_model.enabled must be a boolean")
+    # 'auto' means use the probe's pinned known-good OpenRouter model.
+    return (DEFAULT_MODEL if model.strip().lower() == "auto" else model.strip(), provider, enabled)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args(argv)
-    del args
-    result = probe(os.environ.get(API_KEY_ENV, ""))
-    print(f"decider probe: {result}")
-    if result != "ok":
-        print(f"decider probe failed: {result}", file=sys.stderr)
+    try:
+        model, provider, enabled = configured_model(args.config)
+        if provider != "openrouter":
+            result = "other"
+        elif not enabled:
+            result = "disabled"
+        else:
+            result = probe(os.environ.get(API_KEY_ENV, ""), model=model)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(json.dumps({"status": "other", "error": str(exc)}))
         return 1
-    return 0
+    print(json.dumps({"status": result, "model": model, "provider": provider}))
+    return 0 if result in {"ok", "disabled"} else 1
 
 
 if __name__ == "__main__":
