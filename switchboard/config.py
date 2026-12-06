@@ -23,6 +23,7 @@ _TOP_LEVEL_FIELDS = {
     "timeouts",
     "circuit_breaker",
     "decision_model",
+    "free_epsilon",
 }
 _AUTH_FIELDS = {"mode", "keys_file"}
 _DECISION_MODEL_FIELDS = {"model", "provider", "enabled"}
