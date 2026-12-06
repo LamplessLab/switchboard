@@ -451,7 +451,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             : "text-[#B45309] bg-[#FDF6EB] border-[#F3DDC0]";
           return "<div class='corner-frame p-3 flex items-center gap-2 text-[12px]'>" +
             "<span class='w-1.5 h-1.5 rounded-full " + (state === "healthy" ? "bg-brandGreen" : state === "open" ? "bg-[#B91C1C]" : "bg-[#E99F61]") + "'></span>" +
-            "<span class='flex-1 truncate font-medium'>" + esc(b.provider) + "</span>" +
+            "<span class='flex-1 truncate font-medium'>" + esc(providerLabel(b.provider)) + "</span>" +
             "<span class='text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[2px] border " + pill + "'>" + esc(state) + "</span></div>";
         }).join("");
       })();
@@ -463,6 +463,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         var pool = data.all_models || [];
         var poolTotal = pool.reduce(function (a, m) { return a + (m.requests || 0); }, 0);
         var providerColor = { "nvidia-nim": "bg-[#8E6FF7]", "meridian": "bg-[#5DD1B8]", "siliconflow": "bg-[#E99F61]" };
+        var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "siliconflow": "SiliconFlow" };
+        function providerLabel(p) { return PROVIDER_LABELS[p] || p; }
         var groups = {};
         pool.forEach(function (m) {
           (groups[m.provider] = groups[m.provider] || []).push(m);
@@ -477,7 +479,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           html += "<tr class='hover:bg-neutral-50/70 transition-colors'>" +
             "<td class='py-3 px-4 border-r border-[#EBEBEB]'>" +
               "<div class='flex items-center gap-2 font-mono text-[11px] font-semibold tracking-wider text-[#111111]'>" +
-                "<span class='w-2 h-2 rounded-[1px] " + color + "'></span><span>" + esc(prov).toUpperCase() + "</span>" +
+                "<span class='w-2 h-2 rounded-[1px] " + color + "'></span><span>" + esc(providerLabel(prov)).toUpperCase() + "</span>" +
               "</div></td>" +
             "<td class='py-3 px-4 text-right font-mono text-[12px] text-neutral-500'>" + gRequests.toLocaleString("en-US") + "</td>" +
             "<td class='py-3 px-4 text-right font-mono text-[12px] text-neutral-500 border-r border-[#EBEBEB]'>" + fmtTok(gTokens) + "</td>" +
@@ -496,7 +498,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             html += "<tr class='hover:bg-neutral-50/70 transition-colors'>" +
               "<td class='py-3 px-4 border-r border-[#EBEBEB]'>" +
                 "<div class='font-medium text-[#111111]'>" + esc(m.model) + "</div>" +
-                "<div class='text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 mt-0.5'>" + esc(prov) + " · " + esc(tier) + " · r" + (m.rank || 0) + "</div>" +
+                "<div class='text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 mt-0.5'>" + esc(providerLabel(prov)) + " · " + esc(tier) + " · r" + (m.rank || 0) + "</div>" +
               "</td>" +
               "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111]'>" + (m.requests || 0).toLocaleString("en-US") + "</td>" +
               "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111] border-r border-[#EBEBEB]'>" + fmtTok(m.tokens || 0) + "</td>" +
