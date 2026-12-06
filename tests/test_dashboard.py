@@ -316,16 +316,16 @@ def test_render_dashboard_html_contract() -> None:
     assert 'id="req-1h">2<' in html
     assert 'id="req-24h">2<' in html
     # Charts render client-side from the embedded data blob.
-    assert 'id="line-chart"' in html
-    assert 'id="donut"' in html
-    assert 'id="spark-24h"' in html
+    assert 'id="tokens-chart"' in html
+    assert 'id="runs-chart"' in html
+    assert 'id="limit-spend-blocks"' in html
     assert 'id="breaker-grid"' in html
     assert '"m1"' in html
-    assert '<span class="k">text</span><span class="v">3</span>' in html
-    assert '<span class="k">vision</span><span class="v">1</span>' in html
+    assert 'id="breakdown-tbody"' in html
+    assert '"all_models"' in html
     assert 'id="spend-today">0.0300<' in html
     assert 'id="auth-mode">bearer<' in html
-    # Hourly time series drives the line chart and sparklines.
+    # Hourly time series drives the overview bar charts.
     assert '"series_24h"' in html
     assert 24 <= len(data["series_24h"]) <= 25
     # Token tally: 90 in / 60 out / 150 total over the 24h window.
@@ -334,10 +334,10 @@ def test_render_dashboard_html_contract() -> None:
     assert data["tokens_total_24h"] == 150
     assert 'id="tokens-24h"' in html
     assert '"tokens_total_24h"' in html
-    assert "<link" not in html
-    assert "src=" not in html
-    assert "href=" not in html
-    assert "http://" not in html
+    # Tailwind + Google Fonts are the only external resources; no secrets, no local URLs.
+    assert "https://cdn.tailwindcss.com" in html
+    assert "fonts.googleapis.com" in html
+    assert "http://127.0.0.1" not in html
 
 
 def test_render_dashboard_html_shows_breaker_state() -> None:
@@ -418,11 +418,13 @@ def test_dashboard_html_and_stats_match_log_data(
         assert 'id="req-1h">2<' in html_body
         assert 'id="spend-today">0.0300<' in html_body
         # Client-side chart containers present; rows are drawn from the JSON blob.
-        assert 'id="line-chart"' in html_body
-        assert 'id="donut"' in html_body
+        assert 'id="tokens-chart"' in html_body and 'id="runs-chart"' in html_body
+        # Usage-breakdown table body renders from the configured pool JSON.
+        assert 'id="breakdown-tbody"' in html_body
         assert "m1" in html_body
         assert 'id="refresh-btn"' in html_body
-        assert "<link" not in html_body and "src=" not in html_body
+        # Design uses Tailwind + Google Fonts CDNs; nothing else external, no secrets.
+        assert "https://cdn.tailwindcss.com" in html_body
         assert TOKEN not in html_body
 
         status, headers, body = _get(f"{url}/dashboard/stats", auth=TOKEN)
@@ -440,7 +442,7 @@ def test_dashboard_html_and_stats_match_log_data(
         assert data["spend_today"] == pytest.approx(0.03)
         assert "req-" not in body
         assert f"const DASHBOARD_DATA = {json.dumps(data)};" in html_body
-        for heading in ("REQUESTS OVER TIME", "MODEL SHARE", "BREAKERS", "CLASSES"):
+        for heading in ("Overview", "Usage breakdown", "Call history", "Breakers"):
             assert heading in html_body
     finally:
         server.shutdown()

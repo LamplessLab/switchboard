@@ -44,834 +44,696 @@ Clock = Callable[[], float]
 _HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<title>switchboard — router console</title>
-<style>
-__CSS__
-</style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Switchboard · Router Console</title>
+    <meta name="description" content="Switchboard router console — usage, models, health.">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        brandPurple: '#8E6FF7',
+                        brandOrange: '#E99F61',
+                        brandTeal: '#5DD1B8',
+                        brandGreen: '#37A96D',
+                        borderGray: '#EBEBEB',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        __CSS__
+    </style>
 </head>
-<body>
-<header class="topbar">
-  <div class="brand">
-    <span class="dot"></span>SWITCHBOARD<span class="sep">//</span>ROUTER CONSOLE
-  </div>
-  <div class="right">
-    <span class="clock" id="clock">--:--:--</span>
-    <span class="sub" id="host-label">__HOST__</span>
-    <button class="refresh-btn" id="refresh-btn" type="button">Refresh</button>
-  </div>
-</header>
-<main>
-<section class="kpis">
-  <div class="kpi orange">
-    <div class="kpi-label">TOTAL RUNS &middot; 24H</div>
-    <div class="kpi-value" id="req-24h">__REQ_24H__</div>
-    <svg class="spark" id="spark-24h" viewBox="0 0 100 24" preserveAspectRatio="none"></svg>
-  </div>
-  <div class="kpi orange">
-    <div class="kpi-label">RUNS &middot; 1H</div>
-    <div class="kpi-value" id="req-1h">__REQ_1H__</div>
-    <svg class="spark" id="spark-1h" viewBox="0 0 100 24" preserveAspectRatio="none"></svg>
-  </div>
-  <div class="kpi violet">
-    <div class="kpi-label">TOTAL TOKENS &middot; 24H</div>
-    <div class="kpi-value" id="tokens-24h">0</div>
-    <div class="kpi-note" id="tokens-split">in 0 &middot; out 0</div>
-  </div>
-  <div class="kpi green">
-    <div class="kpi-label">SUCCESS RATE</div>
-    <div class="kpi-value" id="success-rate">—</div>
-    <div class="kpi-note" id="auth-mode">__AUTH_MODE__</div>
-  </div>
-  <div class="kpi violet">
-    <div class="kpi-label">SPEND TODAY</div>
-    <div class="kpi-value" id="spend-today">__SPEND__</div>
-    <div class="segbar orange kpi-seg" id="spend-seg"></div>
-    <div class="kpi-note" id="spend-note">CNY estimated &middot; ceiling ¥360 / 24h</div>
-  </div>
-</section>
-<section class="charts">
-  <div class="panel chart-wide">
-    <h2><span class="slashes">//</span>REQUESTS OVER TIME <span class="hint">24h &middot; hourly</span></h2>
-    <div class="chart-box"><div id="line-chart"></div></div>
-    <div class="chart-legend" id="line-legend"></div>
-  </div>
-  <div class="panel chart-narrow">
-    <h2><span class="slashes">//</span>MODEL SHARE <span class="hint">24h traffic</span></h2>
-    <div class="donut-box">
-      <svg id="donut" viewBox="0 0 140 140"></svg>
-      <div class="donut-center">
-        <div class="dc-value" id="donut-total">__REQ_24H__</div>
-        <div class="dc-label">requests</div>
-      </div>
+<body class="flex min-h-screen bg-white text-[#111111] selection:bg-purple-100 selection:text-purple-900 font-sans">
+
+    <!-- Toast notification -->
+    <div id="toast" class="fixed bottom-5 right-5 z-50 hidden transform transition-all duration-200 bg-[#111111] text-white text-xs font-mono px-3.5 py-2.5 rounded shadow-lg border border-neutral-800 flex items-center gap-2">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+        <span id="toast-message">Refreshed</span>
     </div>
-    <div class="donut-legend" id="donut-legend"></div>
-  </div>
-</section>
-<section class="panel">
-  <h2><span class="slashes">//</span>BREAKERS <span class="hint">per upstream</span></h2>
-  <div class="breaker-grid" id="breaker-grid"></div>
-</section>
-<section class="panel">
-  <h2><span class="slashes">//</span>TOP MODELS <span class="hint">by 24h requests</span></h2>
-  <div id="top-models"></div>
-</section>
-<section class="panel">
-  <h2><span class="slashes">//</span>ALL MODELS <span class="hint">full configured pool · provider &middot; rank</span></h2>
-  <div class="amhead">
-    <span>Model</span><span>Provider</span><span>Tier</span><span>Rank</span>
-    <span>Caps</span><span>Ctx</span><span style='text-align:right'>Runs</span>
-    <span style='text-align:right'>Tokens</span><span style='text-align:right'>Success</span><span>Health</span>
-  </div>
-  <div id="all-models">__ALL_MODELS_ROWS__</div>
-</section>
-<section class="panel">
-  <h2><span class="slashes">//</span>CALL HISTORY <span class="hint">last 50 requests</span></h2>
-  <div class="hist-box" id="call-history"></div>
-</section>
-<section class="panel prices-panel">
-  <h2><span class="slashes">//</span>PRICE OVERRIDES <span class="hint">CNY per 1M tokens · user-set</span></h2>
-  <div id="overrides-list"></div>
-  <form id="price-form" class="price-form">
-    <input id="po-model" type="text" placeholder="model (vendor/Name)" autocomplete="off">
-    <input id="po-in" type="number" step="any" min="0" placeholder="in ¥/M">
-    <input id="po-out" type="number" step="any" min="0" placeholder="out ¥/M">
-    <button type="submit" id="po-save">SAVE</button>
-  </form>
-  <div class="form-note" id="po-status"></div>
-</section>
-<section class="panel">
-  <h2><span class="slashes">//</span>CLASSES</h2>
-  <div class="chips" id="classes">__CLASSES_ROWS__</div>
-</section>
-</main>
-<footer class="foot">self-hosted &middot; manual refresh &middot; no secrets rendered</footer>
-<script>
-const DASHBOARD_DATA = __DATA__;
-(function () {
-  var NS = "http" + "://www.w3.org/2000/svg";
-  function el(tag, attrs, text) {
-    var node = document.createElementNS(NS, tag);
-    for (var key in attrs || {}) { node.setAttribute(key, attrs[key]); }
-    if (text !== undefined) { node.textContent = text; }
-    return node;
-  }
-  function fmtHour(ts) {
-    var d = new Date(ts * 1000);
-    return String(d.getHours()).padStart(2, "0") + ":00";
-  }
-  function fmtMs(ms) {
-    return ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : Math.round(ms) + "ms";
-  }
-  function fmtTok(n) {
-    n = Number(n) || 0;
-    if (n >= 1000000) { return (n / 1000000).toFixed(2) + "M"; }
-    if (n >= 1000) { return (n / 1000).toFixed(1) + "k"; }
-    return String(n);
-  }
-  var data = DASHBOARD_DATA;
-  var RATE = Number(data.usd_to_cny) || 7.2;
-  var CEILING = Number(data.ceiling_usd) || 50;
-  function fmtMoney(usd) {
-    return "¥" + (Number(usd) * RATE).toFixed(2);
-  }
 
-  function setText(id, text) {
-    var node = document.getElementById(id);
-    if (node) { node.textContent = text; }
-  }
-  setText("req-1h", String(data.requests_last_1h));
-  setText("req-24h", String(data.requests_last_24h));
-  setText("spend-today", fmtMoney(data.spend_today));
-  setText("spend-note", "CNY estimated · ceiling ¥" + Math.round(CEILING * RATE) + " / 24h");
-  setText("auth-mode", data.auth_mode);
-  setText("tokens-24h", fmtTok(data.tokens_total_24h));
-  setText("tokens-split", "in " + fmtTok(data.tokens_in_24h) + " \u00b7 out " + fmtTok(data.tokens_out_24h));
+    <!-- Main Dashboard Area -->
+    <div class="flex-1 flex flex-col min-w-0 bg-white">
 
-  var series = data.series_24h || [];
-  var total = data.requests_last_24h || 0;
-  var okCount = 0, allCount = 0;
-  series.forEach(function (b) {
-    allCount += b.requests;
-    okCount += Math.round(b.requests * b.success_rate);
-  });
-  setText("success-rate", allCount ? Math.round((okCount / allCount) * 100) + "%" : "—");
+        <!-- Top Header Bar -->
+        <header class="h-14 border-b border-[#EBEBEB] px-6 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-sm z-10">
+            <div class="flex items-center gap-2 text-[13px] font-medium text-[#111111]">
+                <span class="w-2 h-2 rounded-full bg-brandPurple"></span>
+                <span class="font-mono text-[12px] tracking-wider">SWITCHBOARD <span class="text-neutral-400 font-normal">//</span> ROUTER CONSOLE</span>
+            </div>
+            <div class="flex items-center gap-4">
+                <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500" id="host-label">__HOST__</span>
+                <span class="text-[11px] font-mono text-neutral-400" id="clock">--:--:--</span>
+                <button id="refresh-btn" onclick="refreshDashboard()" class="h-8 px-3 flex items-center gap-1.5 border border-[#EBEBEB] hover:border-neutral-300 hover:bg-neutral-50 rounded text-[12px] font-medium text-[#111111] transition-colors bg-white">
+                    <svg id="refresh-icon" class="transition-transform duration-500" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+                    </svg>
+                    <span>Refresh</span>
+                </button>
+            </div>
+        </header>
 
-  // Spend-vs-ceiling segmented bar (Command Code usage-limit style).
-  (function () {
-    var seg = document.getElementById("spend-seg");
-    if (!seg) { return; }
-    var pct = Math.min(100, (Number(data.spend_today) || 0) / CEILING * 100);
-    var n = 20, lit = Math.round(pct / 100 * n), html = "";
-    for (var i = 0; i < n; i++) {
-      html += "<span class='seg" + (i < lit ? " fill" : "") + "'></span>";
-    }
-    seg.innerHTML = html;
-  })();
+        <!-- Main Scrollable Content -->
+        <main class="flex-1 px-6 lg:px-8 py-6 max-w-[1600px] w-full mx-auto space-y-10 pb-24">
 
-  function segbar(pct, n) {
-    n = n || 20;
-    var lit = Math.round((pct / 100) * n), html = "";
-    for (var i = 0; i < n; i++) {
-      html += "<span class='seg" + (i < lit ? " fill" : "") + "'></span>";
-    }
-    return "<span class='segbar'>" + html + "</span>";
-  }
+            <!-- SECTION 1: OVERVIEW -->
+            <section class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <h1 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Overview
+                    </h1>
+                    <div class="text-[11px] font-mono uppercase tracking-wider text-neutral-400">
+                        LIVE · 24H WINDOW
+                    </div>
+                </div>
 
-  function sparkline(svgId, values, color) {
-    var svg = document.getElementById(svgId);
-    if (!svg || !values.length) { return; }
-    var max = Math.max.apply(null, values.concat([1]));
-    var n = values.length;
-    var slot = 100 / n;
-    values.forEach(function (v, i) {
-      var h = Math.max(0.6, (v / max) * 20);
-      svg.appendChild(el("rect", {
-        x: (i * slot + slot * 0.12).toFixed(2),
-        y: (23.5 - h).toFixed(2),
-        width: (slot * 0.62).toFixed(2),
-        height: h.toFixed(2),
-        rx: "0.5",
-        fill: v ? color : "#e5e7eb"
-      }));
-    });
-  }
-  sparkline("spark-24h", series.map(function (b) { return b.requests; }), "#3476d8");
-  var last12 = series.slice(-12).map(function (b) { return b.requests; });
-  var oneH = last12.length > 1
-    ? last12
-    : series.map(function (b) { return b.requests; });
-  sparkline("spark-1h", oneH, "#3476d8");
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
 
-  // Requests-over-time line chart with hover tooltip.
-  (function () {
-    var box = document.getElementById("line-chart");
-    if (!box || !series.length) { return; }
-    var W = 720, H = 220, P = 34;
-    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: "100%" });
-    var maxV = Math.max.apply(null, series.map(function (b) { return b.requests; }).concat([1]));
-    function X(i) { return P + (i / (series.length - 1)) * (W - 2 * P); }
-    function Y(v) { return H - P - (v / maxV) * (H - 2 * P); }
-    var linePts = series.map(function (b, i) { return X(i) + "," + Y(b.requests); }).join(" ");
-    var areaD = "M" + X(0) + "," + (H - P) + " L" + linePts.replace(/ /g, " L") +
-      " L" + X(series.length - 1) + "," + (H - P) + " Z";
-    svg.appendChild(el("path", { d: areaD, fill: "rgba(52,118,216,0.09)" }));
-    svg.appendChild(el("polyline", {
-      points: linePts, fill: "none", stroke: "#3476d8",
-      "stroke-width": "2", "stroke-linejoin": "round"
-    }));
-    [0, 6, 12, 18, 23].forEach(function (i) {
-      svg.appendChild(el("text", {
-        x: X(i), y: H - 10, "text-anchor": "middle",
-        fill: "#9ca3af", "font-size": "10",
-        "font-family": "Inter, ui-sans-serif, sans-serif"
-      }, fmtHour(series[i].ts)));
-      svg.appendChild(el("line", {
-        x1: X(i), y1: P, x2: X(i), y2: H - P,
-        stroke: "#eef2f7", "stroke-width": "1"
-      }));
-    });
-    [0.25, 0.5, 0.75, 1].forEach(function (f) {
-      svg.appendChild(el("line", {
-        x1: P, y1: Y(maxV * f), x2: W - P, y2: Y(maxV * f),
-        stroke: "#f1f5f9", "stroke-width": "1"
-      }));
-      svg.appendChild(el("text", {
-        x: P - 6, y: Y(maxV * f) + 3, "text-anchor": "end",
-        fill: "#9ca3af", "font-size": "9",
-        "font-family": "Inter, ui-sans-serif, sans-serif"
-      }, String(Math.round(maxV * f))));
-    });
-    var tip = document.createElement("div");
-    tip.className = "tip";
-    box.appendChild(tip);
-    series.forEach(function (b, i) {
-      var dot = el("circle", {
-        cx: X(i), cy: Y(b.requests), r: "3",
-        fill: b.requests ? "#3476d8" : "#e5e7eb",
-        stroke: "#ffffff", "stroke-width": "1.5"
-      });
-      dot.addEventListener("mouseenter", function (e) {
-        tip.innerHTML = "<b>" + fmtHour(b.ts) + "</b><br>" + b.requests +
-          " req &middot; " + (b.requests ? fmtMs(b.avg_latency_ms) : "—") +
-          " avg &middot; " + Math.round(b.success_rate * 100) + "% ok";
-        var rect = box.getBoundingClientRect();
-        tip.style.left = Math.min(e.clientX - rect.left + 12, rect.width - 170) + "px";
-        tip.style.top = (e.clientY - rect.top - 8) + "px";
-        tip.style.opacity = "1";
-      });
-      dot.addEventListener("mouseleave", function () { tip.style.opacity = "0"; });
-      svg.appendChild(dot);
-    });
-    box.appendChild(svg);
-    var legend = document.getElementById("line-legend");
-    if (legend) {
-      legend.innerHTML =
-        "<span><i style=\'background:#3476d8\'></i>requests</span>" +
-        "<span class=\'dim\'>avg latency " +
-        (total ? fmtMs(series.reduce(function (a, b) {
-          return a + (b.requests ? b.avg_latency_ms : 0);
-        }, 0) / total) : "—") + "</span>";
-    }
-  })();
+                    <!-- Total Tokens -->
+                    <div class="corner-frame p-5 flex flex-col justify-between min-h-[215px]">
+                        <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                        <div>
+                            <div class="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500">
+                                <span class="w-3.5 h-3.5 rounded-full bg-purple-100 text-brandPurple flex items-center justify-center text-[9px]">✦</span>
+                                <span>TOTAL TOKENS · 24H</span>
+                            </div>
+                            <div id="tokens-24h" class="text-[34px] font-bold tracking-tight text-[#111111] mt-1 leading-none">—</div>
+                            <div id="tokens-split" class="text-[11px] font-mono text-neutral-400 mt-1.5">in — · out —</div>
+                        </div>
+                        <div class="mt-6">
+                            <div id="tokens-chart" class="h-16 flex items-end gap-[3px] border-b border-[#EBEBEB] pb-[1px]"></div>
+                            <div class="flex items-center justify-between text-[10px] font-mono text-neutral-400 uppercase mt-2">
+                                <span>-24H</span><span>NOW</span>
+                            </div>
+                        </div>
+                    </div>
 
-  // Model-share donut chart.
-  (function () {
-    var svg = document.getElementById("donut");
-    if (!svg) { return; }
-    var entries = (data.models || []).filter(function (m) { return m.requests > 0; })
-      .sort(function (a, b) { return b.requests - a.requests; });
-    if (!entries.length) {
-      svg.appendChild(el("circle", {
-        cx: 70, cy: 70, r: 54, fill: "none",
-        stroke: "#e5e7eb", "stroke-width": 16,
-      }));
-      return;
-    }
-    var R = 54, C = 2 * Math.PI * R;
-    var COLORS = [
-      "#3476d8", "#5b92e0", "#8fb0ea", "#2a5cb0", "#6d28d9",
-      "#f59e0b", "#fbbf24", "#087868", "#10b981", "#38bdf8",
-      "#f472b6", "#0ea5e9", "#8b5cf6", "#94a3b8", "#cbd5e1",
-    ];
-    var offset = 0;
-    entries.forEach(function (m, i) {
-      var frac = m.requests / total;
-      svg.appendChild(el("circle", {
-        cx: 70, cy: 70, r: R, fill: "none",
-        stroke: COLORS[i % COLORS.length], "stroke-width": 16,
-        "stroke-dasharray": (frac * C).toFixed(2) + " " + C.toFixed(2),
-        "stroke-dashoffset": (-offset * C).toFixed(2),
-        transform: "rotate(-90 70 70)"
-      }));
-      offset += frac;
-    });
-    var legend = document.getElementById("donut-legend");
-    if (legend) {
-      legend.innerHTML = entries.slice(0, 8).map(function (m, i) {
-        return "<div class='dl-row'>" +
-          "<span class=\'dl-dot\' style=\'background:" + COLORS[i % COLORS.length] + "\'></span>" +
-          "<span class=\'dl-name\' title=\'" + m.model + "\'>" + m.model + "</span>" +
-          "<span class=\'dl-n\'>" + m.requests + "</span>" +
-          "<span class=\'dl-p\'>" + Math.round(m.requests / total * 100) + "%</span></div>";
-      }).join("");
-    }
-  })();
+                    <!-- Total Runs -->
+                    <div class="corner-frame p-5 flex flex-col justify-between min-h-[215px]">
+                        <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                        <div>
+                            <div class="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500">
+                                <span class="text-brandOrange text-[11px]">▷</span>
+                                <span>TOTAL RUNS · 24H</span>
+                            </div>
+                            <div class="text-[34px] font-bold tracking-tight text-[#111111] mt-1 leading-none" id="req-24h">__REQ_24H__</div>
+                            <div class="text-[11px] font-mono text-neutral-400 mt-1.5"><span>1H:&nbsp;</span><span id="req-1h">__REQ_1H__</span></div>
+                        </div>
+                        <div class="mt-6">
+                            <div id="runs-chart" class="h-16 flex items-end gap-[3px] border-b border-[#EBEBEB] pb-[1px]"></div>
+                            <div class="flex items-center justify-between text-[10px] font-mono text-neutral-400 uppercase mt-2">
+                                <span>-24H</span><span>NOW</span>
+                            </div>
+                        </div>
+                    </div>
 
-  // Breaker status cards.
-  (function () {
-    var grid = document.getElementById("breaker-grid");
-    if (!grid) { return; }
-    grid.innerHTML = (data.breakers || []).map(function (b) {
-      var state = String(b.state).toLowerCase();
-      var cls = state === "healthy" ? "ok" : state === "open" ? "bad" : "warn";
-      return "<div class=\'bcard " + cls + "\'>" +
-        "<span class=\'bring\'></span>" +
-        "<span class=\'bname\' title=\'" + b.provider + "\'>" + b.provider + "</span>" +
-        "<span class=\'bstate\'>" + state + "</span></div>";
-    }).join("");
-  })();
+                    <!-- Spend Today (CNY) -->
+                    <div class="corner-frame p-5 flex flex-col justify-between min-h-[215px]">
+                        <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                        <div>
+                            <div class="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500">
+                                <span class="text-brandTeal text-[11px]">◍</span>
+                                <span>SPEND TODAY</span>
+                            </div>
+                            <div class="text-[34px] font-bold tracking-tight text-[#111111] mt-1 leading-none" id="spend-today">__SPEND__</div>
+                            <div id="spend-note" class="text-[11px] font-mono text-neutral-400 mt-1.5">CNY estimated · ceiling ¥— / 24h</div>
+                        </div>
+                        <div class="mt-6">
+                            <div id="limit-spend-blocks" class="grid grid-cols-21 gap-[3px] h-4"></div>
+                            <div class="flex items-center justify-between text-[10px] font-mono text-neutral-400 uppercase mt-2">
+                                <span id="spend-pct">0%</span><span>CEILING</span>
+                            </div>
+                        </div>
+                    </div>
 
-  // Top-models breakdown — Command Code style rows with segmented share bars.
-  (function () {
-    var box = document.getElementById("top-models");
-    if (!box) { return; }
-    var entries = (data.models || []).filter(function (m) { return m.requests > 0; })
-      .sort(function (a, b) { return b.requests - a.requests; }).slice(0, 10);
-    if (!entries.length) {
-      box.innerHTML = "<div class='empty'>no routed requests in the last 24h</div>";
-      return;
-    }
-    var head = "<div class='trow-head'>" +
-      "<span>Model</span><span style='text-align:right'>Runs</span>" +
-      "<span style='text-align:right'>Tokens</span><span>Share of usage</span>" +
-      "<span style='text-align:right'>Health</span></div>";
-    box.innerHTML = head + entries.map(function (m) {
-      var share = total ? (m.requests / total) * 100 : 0;
-      var ok = Math.round(m.success_rate * 100);
-      var lat = m.avg_latency_ms ? fmtMs(m.avg_latency_ms) : "—";
-      var warn = ok < 80 ? " low" : "";
-      var pctLabel = share >= 10 ? share.toFixed(0) : share.toFixed(1);
-      return "<div class='trow" + warn + "'>" +
-        "<span class='tname' title='" + m.model + "'>" + m.model + "</span>" +
-        "<span class='tn'>" + m.requests + "</span>" +
-        "<span class='ttok'>" + fmtTok(m.tokens || 0) + "</span>" +
-        "<span class='tshare'>" + segbar(share) + "<span class='tpct'>" + pctLabel + "%</span></span>" +
-        "<span class='tmeta'>" + ok + "% ok &middot; " + lat + "</span></div>";
-    }).join("");
-  })();
+                    <!-- Success Rate -->
+                    <div class="corner-frame p-5 flex flex-col justify-between min-h-[215px]">
+                        <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                        <div>
+                            <div class="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500">
+                                <span class="w-3.5 h-3.5 rounded-full bg-green-100 text-brandGreen flex items-center justify-center text-[9px]">✓</span>
+                                <span>SUCCESS RATE</span>
+                            </div>
+                            <div id="success-rate" class="text-[34px] font-bold tracking-tight text-[#111111] mt-1 leading-none">—</div>
+                            <div class="text-[11px] font-mono text-neutral-400 mt-1.5 uppercase" id="auth-mode">__AUTH_MODE__</div>
+                        </div>
+                        <div class="mt-6">
+                            <div id="limit-success-blocks" class="grid grid-cols-21 gap-[3px] h-4"></div>
+                            <div class="flex items-center justify-between text-[10px] font-mono text-neutral-400 uppercase mt-2">
+                                <span id="success-pct">0%</span><span>OK</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
-  // Call history table — recent requests, Command Code usage style.
-  (function () {
-    var box = document.getElementById("call-history");
-    if (!box) { return; }
-    var rows = data.recent_requests || [];
-    if (!rows.length) {
-      box.innerHTML = "<div class='empty'>no requests yet</div>";
-      return;
-    }
-    var html = "<table class='hist'><thead><tr>" +
-      "<th>Time</th><th>Cost</th><th>Input</th><th>Output</th>" +
-      "<th>Latency</th><th>Model</th><th>Status</th>" +
-      "</tr></thead><tbody>";
-    rows.forEach(function (r) {
-      var d = new Date(r.ts * 1000);
-      var time = String(d.getMonth() + 1).padStart(2, "0") + "-" +
-        String(d.getDate()).padStart(2, "0") + " " +
-        String(d.getHours()).padStart(2, "0") + ":" +
-        String(d.getMinutes()).padStart(2, "0");
-      var ok = r.outcome === "ok";
-      html += "<tr>" +
-        "<td class='mono'>" + time + "</td>" +
-        "<td class='mono'>" + fmtMoney(r.spend_usd) + "</td>" +
-        "<td class='mono'>" + fmtTok(r.tokens_in) + "</td>" +
-        "<td class='mono'>" + fmtTok(r.tokens_out) + "</td>" +
-        "<td class='mono'>" + fmtMs(r.latency_ms) + "</td>" +
-        "<td class='tname' title='" + r.model + "'>" + r.model + "</td>" +
-        "<td class='" + (ok ? "ok" : "bad") + "'>" + r.outcome + "</td>" +
-        "</tr>";
-    });
-    box.innerHTML = html + "</tbody></table>";
-  })();
+                <!-- Usage limits strip (real metrics) -->
+                <div class="corner-frame p-5 space-y-6">
+                    <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                    <div class="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500">
+                        <svg class="text-teal-400" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>
+                        </svg>
+                        <span>USAGE SIGNALS</span>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div class="space-y-2">
+                            <div class="flex items-baseline justify-between">
+                                <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">TODAY · VS CEILING</span>
+                                <span id="limit-spend-pct" class="text-[13px] font-mono font-bold text-[#111111]">0%</span>
+                            </div>
+                            <div id="limit-spend-blocks2" class="grid grid-cols-21 gap-[3px] h-4"></div>
+                            <div id="limit-spend-note" class="text-[11px] font-mono text-neutral-400">ceiling ¥— / 24h</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="flex items-baseline justify-between">
+                                <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">LAST HOUR · SHARE</span>
+                                <span id="limit-1h-pct" class="text-[13px] font-mono font-bold text-[#111111]">0%</span>
+                            </div>
+                            <div id="limit-1h-blocks" class="grid grid-cols-21 gap-[3px] h-4"></div>
+                            <div class="text-[11px] font-mono text-neutral-400">requests in the most recent hour</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="flex items-baseline justify-between">
+                                <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">SUCCESS RATE</span>
+                                <span id="limit-success-pct2" class="text-[13px] font-mono font-bold text-[#111111]">0%</span>
+                            </div>
+                            <div id="limit-success-blocks2" class="grid grid-cols-21 gap-[3px] h-4"></div>
+                            <div id="limit-success-note" class="text-[11px] font-mono text-neutral-400">ok / total, last 24h</div>
+                        </div>
+                    </div>
+                    <div id="limit-banner" class="border border-dashed border-[#A7E3C4] bg-[#F4FBF7] rounded-sm px-4 py-3.5 text-[12px] text-neutral-500">
+                        Fail-closed at the ceiling — the router never over-spends on a live model.
+                    </div>
+                </div>
+            </section>
 
-  // Price override editor — user-set USD in/out per 1M tokens.
-  (function () {
-    var list = document.getElementById("overrides-list");
-    var overrides = data.price_overrides || [];
-    if (list) {
-      list.innerHTML = overrides.length
-        ? overrides.map(function (o) {
-            return "<div class='orow'><span class='oname' title='" + o.model + "'>" +
-              o.model + "</span>" +
-              "<span class='oprice mono'>in " + fmtMoney(o.in) +
-              " &middot; out " + fmtMoney(o.out) + " / 1M</span></div>";
-          }).join("")
-        : "<div class='empty'>no user-set prices — sheet prices apply</div>";
-    }
-    var form = document.getElementById("price-form");
-    var status = document.getElementById("po-status");
-    if (!form || !status) { return; }
-    form.addEventListener("submit", function (e) {
-      e.preventDefault();
-      var model = document.getElementById("po-model").value.trim();
-      var cnyIn = parseFloat(document.getElementById("po-in").value);
-      var cnyOut = parseFloat(document.getElementById("po-out").value);
-      if (!model || !isFinite(cnyIn) || !isFinite(cnyOut) || cnyIn < 0 || cnyOut < 0) {
-        status.textContent = "// model + in/out price required (>= 0)";
-        status.className = "form-note bad";
-        return;
+            <!-- SECTION 2: BREAKERS -->
+            <section class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Breakers
+                    </h2>
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">per upstream</span>
+                </div>
+                <div id="breaker-grid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3"></div>
+            </section>
+
+            <!-- SECTION 3: USAGE BREAKDOWN -->
+            <section class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Usage breakdown
+                    </h2>
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">full configured pool</span>
+                </div>
+
+                <div class="corner-frame overflow-x-auto">
+                    <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                    <table class="w-full border-collapse text-left min-w-[780px]">
+                        <thead>
+                            <tr class="border-b border-[#EBEBEB] text-[10.5px] font-mono uppercase tracking-wider text-neutral-500">
+                                <th class="py-3 px-4 font-medium w-[34%] border-r border-[#EBEBEB]">MODEL / PROVIDER</th>
+                                <th class="py-3 px-4 font-medium text-right w-[9%]">REQUESTS</th>
+                                <th class="py-3 px-4 font-medium text-right w-[9%] border-r border-[#EBEBEB]">TOKENS</th>
+                                <th class="py-3 px-4 font-medium w-[48%]">SHARE OF USAGE</th>
+                            </tr>
+                        </thead>
+                        <tbody id="breakdown-tbody" class="divide-y divide-[#EBEBEB] text-[12.5px]"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- SECTION 4: CALL HISTORY -->
+            <section class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Call history
+                    </h2>
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">last 50 requests</span>
+                </div>
+
+                <div class="corner-frame overflow-x-auto">
+                    <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                    <table class="w-full border-collapse text-left min-w-[960px]">
+                        <thead>
+                            <tr class="border-b border-[#EBEBEB] text-[10.5px] font-mono uppercase tracking-wider text-neutral-500">
+                                <th class="py-3 px-4 font-medium">TIME</th>
+                                <th class="py-3 px-4 font-medium text-right">INPUT ALL</th>
+                                <th class="py-3 px-4 font-medium text-right">OUTPUT TOKENS</th>
+                                <th class="py-3 px-4 font-medium text-right">TIMING</th>
+                                <th class="py-3 px-4 font-medium">MODEL</th>
+                                <th class="py-3 px-4 font-medium">STATUS</th>
+                                <th class="py-3 px-4 font-medium text-right">COST</th>
+                            </tr>
+                        </thead>
+                        <tbody id="logs-tbody" class="divide-y divide-[#EBEBEB] text-[12.5px]"></tbody>
+                    </table>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-4 pt-1">
+                    <div class="flex items-center gap-3 text-[12px] font-mono text-neutral-500">
+                        <div><span class="text-neutral-400">//</span> Showing <strong id="showing-count" class="text-[#111111] font-semibold">10</strong> items</div>
+                        <div class="flex items-center gap-2 ml-2">
+                            <span>per page:</span>
+                            <select id="per-page-select" onchange="updatePageSize(this.value)" class="h-7 px-2 border border-[#EBEBEB] rounded bg-white text-[#111111] font-mono text-[12px] focus:outline-none focus:border-neutral-400 cursor-pointer">
+                                <option value="10" selected>10</option>
+                                <option value="25">25</option>
+                                <option value="50">50</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button id="prev-btn" onclick="changePage(-1)" disabled class="h-8 px-3 border border-[#EBEBEB] rounded text-[12px] font-medium text-neutral-400 bg-white flex items-center gap-1 disabled:cursor-not-allowed">
+                            <span>&lsaquo;</span><span>Newer</span>
+                        </button>
+                        <button id="next-btn" onclick="changePage(1)" class="h-8 px-3 border border-[#EBEBEB] hover:border-neutral-300 hover:bg-neutral-50 rounded text-[12px] font-medium text-[#111111] bg-white flex items-center gap-1 transition-colors">
+                            <span>Older</span><span>&rsaquo;</span>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- SECTION 5: PRICE OVERRIDES -->
+            <section class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Price overrides
+                    </h2>
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">CNY per 1M tokens · user-set</span>
+                </div>
+                <div class="corner-frame p-5">
+                    <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
+                    <div id="overrides-list"></div>
+                    <form id="price-form" class="mt-4 flex flex-wrap items-center gap-2">
+                        <input id="po-model" type="text" placeholder="model (vendor/Name)" autocomplete="off" class="h-8 px-3 border border-[#EBEBEB] rounded bg-white text-[12px] font-mono focus:outline-none focus:border-neutral-400 min-w-[220px]">
+                        <input id="po-in" type="number" step="any" min="0" placeholder="in ¥/M" class="h-8 px-3 border border-[#EBEBEB] rounded bg-white text-[12px] font-mono focus:outline-none focus:border-neutral-400 w-[110px]">
+                        <input id="po-out" type="number" step="any" min="0" placeholder="out ¥/M" class="h-8 px-3 border border-[#EBEBEB] rounded bg-white text-[12px] font-mono focus:outline-none focus:border-neutral-400 w-[110px]">
+                        <button type="submit" id="po-save" class="h-8 px-4 bg-[#18181B] hover:bg-neutral-800 text-white text-[12px] font-medium rounded transition-colors">SAVE</button>
+                    </form>
+                    <div id="po-status" class="mt-3 text-[12px] font-mono text-neutral-500"></div>
+                </div>
+            </section>
+
+            <footer class="text-center text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 pt-2">
+                self-hosted · manual refresh · no secrets rendered
+            </footer>
+        </main>
+    </div>
+
+    <script>
+    const DASHBOARD_DATA = __DATA__;
+    (function () {
+      var data = DASHBOARD_DATA;
+      var RATE = Number(data.usd_to_cny) || 7.2;
+      var CEILING = Number(data.ceiling_usd) || 50;
+      var total = data.requests_last_24h || 0;
+
+      function fmtTok(n) {
+        n = Number(n) || 0;
+        if (n >= 1000000) { return (n / 1000000).toFixed(2) + "M"; }
+        if (n >= 1000) { return (n / 1000).toFixed(1) + "k"; }
+        return String(n);
       }
-      // Editor is CNY by default; the price sheet stores USD.
-      var usdIn = cnyIn / RATE;
-      var usdOut = cnyOut / RATE;
-      var token = "";
-      try {
-        token = new URLSearchParams(window.location.search).get("token") || "";
-      } catch (err) { /* no query */ }
-      fetch("dashboard/prices" + (token ? "?token=" + encodeURIComponent(token) : ""), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: model, in: usdIn, out: usdOut })
-      }).then(function (res) {
-        if (!res.ok) { throw new Error("HTTP " + res.status); }
-        return res.json();
-      }).then(function (payload) {
-        status.textContent = "// saved: " + payload.model + " — takes effect on next request, no restart";
-        status.className = "form-note ok";
-      }).catch(function (err) {
-        status.textContent = "// save failed: " + err.message;
-        status.className = "form-note bad";
+      function fmtMs(ms) {
+        ms = Number(ms) || 0;
+        return ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : Math.round(ms) + "ms";
+      }
+      function fmtMoney(usd) {
+        return "¥" + (Number(usd) * RATE).toFixed(2);
+      }
+      function setText(id, text) {
+        var node = document.getElementById(id);
+        if (node) { node.textContent = text; }
+      }
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+      }
+
+      // ---- Overview numbers ----
+      setText("req-24h", String(total));
+      setText("req-1h", "1H: " + String(data.requests_last_1h));
+      setText("tokens-24h", fmtTok(data.tokens_total_24h));
+      setText("tokens-split", "in " + fmtTok(data.tokens_in_24h) + " \u00b7 out " + fmtTok(data.tokens_out_24h));
+      setText("spend-today", fmtMoney(data.spend_today));
+      setText("spend-note", "CNY estimated · ceiling ¥" + Math.round(CEILING * RATE) + " / 24h");
+      setText("auth-mode", data.auth_mode);
+
+      var series = data.series_24h || [];
+      var okCount = 0, allCount = 0;
+      series.forEach(function (b) { allCount += b.requests; okCount += Math.round(b.requests * b.success_rate); });
+      var successRate = allCount ? okCount / allCount : 0;
+      setText("success-rate", allCount ? Math.round(successRate * 100) + "%" : "—");
+
+      function renderDailyChart(containerId, values, activeColor) {
+        var container = document.getElementById(containerId);
+        if (!container) { return; }
+        container.innerHTML = "";
+        var max = Math.max.apply(null, values.concat([1]));
+        values.forEach(function (v) {
+          var bar = document.createElement("div");
+          bar.style.height = Math.max(2, (v / max) * 100) + "%";
+          bar.className = "flex-1 transition-all duration-150 " + activeColor + " hover:opacity-80 cursor-pointer";
+          container.appendChild(bar);
+        });
+      }
+      renderDailyChart("tokens-chart", series.map(function (b) { return b.requests; }), "bg-[#8E6FF7]");
+      renderDailyChart("runs-chart", series.map(function (b) { return b.requests; }), "bg-[#E99F61]");
+
+      function renderLimitSegments(containerId, filledCount, fillColor) {
+        var container = document.getElementById(containerId);
+        if (!container) { return; }
+        container.style.gridTemplateColumns = "repeat(21, minmax(0, 1fr))";
+        container.innerHTML = "";
+        for (var i = 0; i < 21; i++) {
+          var seg = document.createElement("div");
+          seg.className = "h-full rounded-[1px] " + (i < filledCount ? fillColor : "bg-[#F0F0F2]");
+          container.appendChild(seg);
+        }
+      }
+
+      var spendPct = Math.min(100, ((Number(data.spend_today) || 0) / CEILING) * 100);
+      var spendBlocks = Math.round(spendPct / 100 * 21);
+      renderLimitSegments("limit-spend-blocks", spendBlocks, "bg-[#E99F61]");
+      renderLimitSegments("limit-spend-blocks2", spendBlocks, "bg-[#E99F61]");
+      setText("spend-pct", Math.round(spendPct) + "%");
+      setText("limit-spend-pct", Math.round(spendPct) + "%");
+      setText("limit-spend-note", "ceiling ¥" + Math.round(CEILING * RATE) + " / 24h");
+
+      var oneHShare = total ? Math.min(100, (data.requests_last_1h / total) * 100) : 0;
+      renderLimitSegments("limit-1h-blocks", Math.round(oneHShare / 100 * 21), "bg-[#8E6FF7]");
+      setText("limit-1h-pct", Math.round(oneHShare) + "%");
+
+      var successBlocks = Math.round(successRate * 21);
+      renderLimitSegments("limit-success-blocks", successBlocks, "bg-[#37A96D]");
+      renderLimitSegments("limit-success-blocks2", successBlocks, "bg-[#37A96D]");
+      setText("success-pct", Math.round(successRate * 100) + "%");
+      setText("limit-success-pct2", Math.round(successRate * 100) + "%");
+      setText("limit-success-note", Math.round(successRate * 100) + "% ok / total, last 24h");
+      if (spendPct >= 75) {
+        var banner = document.getElementById("limit-banner");
+        if (banner) {
+          banner.className = "border border-dashed border-[#F3DDC0] bg-[#FDF6EB] rounded-sm px-4 py-3.5 text-[12px] text-neutral-600";
+          banner.textContent = "Near ceiling: " + Math.round(spendPct) + "% of ¥" + Math.round(CEILING * RATE) + " / 24h used. Fail-closed applies.";
+        }
+      }
+
+      // ---- Breakers ----
+      (function () {
+        var grid = document.getElementById("breaker-grid");
+        if (!grid) { return; }
+        grid.innerHTML = (data.breakers || []).map(function (b) {
+          var state = String(b.state).toLowerCase();
+          var pill = state === "healthy" ? "text-[#2F9E66] bg-[#EDF9F2] border-[#C6EED8]"
+            : state === "open" ? "text-[#B91C1C] bg-[#FDF3F3] border-[#F5D3D3]"
+            : "text-[#B45309] bg-[#FDF6EB] border-[#F3DDC0]";
+          return "<div class='corner-frame p-3 flex items-center gap-2 text-[12px]'>" +
+            "<span class='w-1.5 h-1.5 rounded-full " + (state === "healthy" ? "bg-brandGreen" : state === "open" ? "bg-[#B91C1C]" : "bg-[#E99F61]") + "'></span>" +
+            "<span class='flex-1 truncate font-medium'>" + esc(b.provider) + "</span>" +
+            "<span class='text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[2px] border " + pill + "'>" + esc(state) + "</span></div>";
+        }).join("");
+      })();
+
+      // ---- Usage breakdown (full pool, grouped by provider) ----
+      (function () {
+        var tbody = document.getElementById("breakdown-tbody");
+        if (!tbody) { return; }
+        var pool = data.all_models || [];
+        var poolTotal = pool.reduce(function (a, m) { return a + (m.requests || 0); }, 0);
+        var providerColor = { "nvidia-nim": "bg-[#8E6FF7]", "meridian": "bg-[#5DD1B8]", "siliconflow": "bg-[#E99F61]" };
+        var groups = {};
+        pool.forEach(function (m) {
+          (groups[m.provider] = groups[m.provider] || []).push(m);
+        });
+        var html = "";
+        Object.keys(groups).sort().forEach(function (prov) {
+          var items = groups[prov].slice().sort(function (a, b) { return (b.requests || 0) - (a.requests || 0); });
+          var gRequests = items.reduce(function (a, m) { return a + (m.requests || 0); }, 0);
+          var gTokens = items.reduce(function (a, m) { return a + (m.tokens || 0); }, 0);
+          var gPct = poolTotal ? (gRequests / poolTotal) * 100 : 0;
+          var color = providerColor[prov] || "bg-[#94A3B8]";
+          html += "<tr class='hover:bg-neutral-50/70 transition-colors'>" +
+            "<td class='py-3 px-4 border-r border-[#EBEBEB]'>" +
+              "<div class='flex items-center gap-2 font-mono text-[11px] font-semibold tracking-wider text-[#111111]'>" +
+                "<span class='w-2 h-2 rounded-[1px] " + color + "'></span><span>" + esc(prov).toUpperCase() + "</span>" +
+              "</div></td>" +
+            "<td class='py-3 px-4 text-right font-mono text-[12px] text-neutral-500'>" + gRequests.toLocaleString("en-US") + "</td>" +
+            "<td class='py-3 px-4 text-right font-mono text-[12px] text-neutral-500 border-r border-[#EBEBEB]'>" + fmtTok(gTokens) + "</td>" +
+            "<td class='py-3 px-4'><div class='flex items-center justify-between gap-4'>" +
+              "<div class='flex-1'></div>" +
+              "<span class='font-mono text-[12px] font-bold text-[#111111] w-12 text-right'>" + gPct.toFixed(1) + "%</span>" +
+            "</div></td></tr>";
+          items.forEach(function (m) {
+            var pct = poolTotal ? ((m.requests || 0) / poolTotal) * 100 : 0;
+            var filled = Math.min(36, Math.round(pct / 100 * 36));
+            var segs = "";
+            for (var i = 0; i < 36; i++) {
+              segs += "<span class='h-[6px] flex-1 rounded-[1px] " + (i < filled ? color : "bg-[#F2F2F4]") + "'></span>";
+            }
+            var tier = m.tier || "";
+            html += "<tr class='hover:bg-neutral-50/70 transition-colors'>" +
+              "<td class='py-3 px-4 border-r border-[#EBEBEB]'>" +
+                "<div class='font-medium text-[#111111]'>" + esc(m.model) + "</div>" +
+                "<div class='text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 mt-0.5'>" + esc(prov) + " · " + esc(tier) + " · r" + (m.rank || 0) + "</div>" +
+              "</td>" +
+              "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111]'>" + (m.requests || 0).toLocaleString("en-US") + "</td>" +
+              "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111] border-r border-[#EBEBEB]'>" + fmtTok(m.tokens || 0) + "</td>" +
+              "<td class='py-3 px-4'><div class='flex items-center justify-between gap-4'>" +
+                "<div class='flex items-center gap-[2px] flex-1 max-w-[540px]'>" + segs + "</div>" +
+                "<span class='font-mono text-[12px] font-semibold text-[#111111] w-12 text-right'>" + (pct > 0 && pct < 0.05 ? "<0.1%" : pct.toFixed(1) + "%") + "</span>" +
+              "</div></td></tr>";
+          });
+        });
+        tbody.innerHTML = html || "<tr><td colspan='4' class='py-6 px-4 text-neutral-400 font-mono text-[12px]'>no models configured</td></tr>";
+      })();
+
+      // ---- Call history log table with pagination ----
+      var allLogs = (data.recent_requests || []).map(function (r) {
+        var d = new Date(r.ts * 1000);
+        var time = String(d.getMonth() + 1).padStart(2, "0") + "-" +
+          String(d.getDate()).padStart(2, "0") + " " +
+          String(d.getHours()).padStart(2, "0") + ":" +
+          String(d.getMinutes()).padStart(2, "0");
+        return {
+          time: time,
+          inputAll: fmtTok(r.tokens_in),
+          output: fmtTok(r.tokens_out),
+          timing: fmtMs(r.latency_ms),
+          model: r.model,
+          status: r.outcome,
+          cost: fmtMoney(r.spend_usd)
+        };
       });
-    });
-  })();
+      var currentPage = 1;
+      var pageSize = 10;
 
-  var refreshBtn = document.getElementById("refresh-btn");
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", function () { window.location.reload(); });
-  }
+      function renderLogsTable() {
+        var tbody = document.getElementById("logs-tbody");
+        if (!tbody) { return; }
+        tbody.innerHTML = "";
+        var startIdx = (currentPage - 1) * pageSize;
+        var visible = allLogs.slice(startIdx, startIdx + pageSize);
+        setText("showing-count", String(visible.length));
+        visible.forEach(function (log) {
+          var ok = log.status === "ok";
+          var tr = document.createElement("tr");
+          tr.className = "hover:bg-neutral-50/80 transition-colors";
+          tr.innerHTML =
+            "<td class='py-3.5 px-4 text-[12.5px] text-[#111111] whitespace-nowrap font-mono'>" + log.time + "</td>" +
+            "<td class='py-3.5 px-4 text-[12.5px] text-[#111111] text-right whitespace-nowrap font-mono'>" + log.inputAll + "</td>" +
+            "<td class='py-3.5 px-4 text-[12.5px] text-[#111111] text-right whitespace-nowrap font-mono'>" + log.output + "</td>" +
+            "<td class='py-3.5 px-4 text-[12.5px] text-[#111111] text-right whitespace-nowrap font-mono'>" + log.timing + "</td>" +
+            "<td class='py-3.5 px-4 text-[12.5px] text-[#111111] whitespace-nowrap font-medium max-w-[300px] truncate' title='" + esc(log.model) + "'>" + esc(log.model) + "</td>" +
+            "<td class='py-3.5 px-4 whitespace-nowrap'><span class='inline-flex items-center px-2.5 py-0.5 text-[10.5px] font-mono font-medium tracking-wider uppercase rounded-[2px] border " +
+              (ok ? "text-[#2F9E66] bg-[#EDF9F2] border-[#C6EED8]" : "text-[#B91C1C] bg-[#FDF3F3] border-[#F5D3D3]") + "'>" + esc(log.status) + "</span></td>" +
+            "<td class='py-3.5 px-4 font-mono text-[12px] text-[#111111] text-right whitespace-nowrap'>" + log.cost + "</td>";
+          tbody.appendChild(tr);
+        });
+        var prevBtn = document.getElementById("prev-btn");
+        var nextBtn = document.getElementById("next-btn");
+        if (prevBtn) {
+          prevBtn.disabled = currentPage === 1;
+          prevBtn.className = "h-8 px-3 border border-[#EBEBEB] rounded text-[12px] font-medium " +
+            (currentPage === 1 ? "text-neutral-400 bg-white cursor-not-allowed" : "text-[#111111] bg-white hover:border-neutral-300 hover:bg-neutral-50 cursor-pointer transition-colors") +
+            " flex items-center gap-1";
+        }
+        if (nextBtn) {
+          var hasMore = startIdx + pageSize < allLogs.length;
+          nextBtn.disabled = !hasMore;
+          nextBtn.className = "h-8 px-3 border border-[#EBEBEB] rounded text-[12px] font-medium " +
+            (!hasMore ? "text-neutral-400 bg-white cursor-not-allowed" : "text-[#111111] bg-white hover:border-neutral-300 hover:bg-neutral-50 cursor-pointer transition-colors") +
+            " flex items-center gap-1";
+        }
+      }
+      function changePage(delta) { currentPage += delta; renderLogsTable(); }
+      function updatePageSize(val) { pageSize = parseInt(val, 10); currentPage = 1; renderLogsTable(); }
+      window.changePage = changePage;
+      window.updatePageSize = updatePageSize;
+      renderLogsTable();
 
-  function tick() {
-    var node = document.getElementById("clock");
-    if (node) {
-      var d = new Date();
-      node.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()]
-        .map(function (n) { return String(n).padStart(2, "0"); }).join(":");
-    }
-  }
-  tick();
-  setInterval(tick, 1000);
-})();
-</script>
+      // ---- Price overrides ----
+      (function () {
+        var list = document.getElementById("overrides-list");
+        var overrides = data.price_overrides || [];
+        if (list) {
+          list.innerHTML = overrides.length
+            ? overrides.map(function (o) {
+                return "<div class='flex justify-between gap-4 py-2 border-b border-[#F0F0F2] text-[12.5px]'>" +
+                  "<span class='font-medium truncate' title='" + esc(o.model) + "'>" + esc(o.model) + "</span>" +
+                  "<span class='font-mono text-neutral-500 whitespace-nowrap'>in " + fmtMoney(o.in) + " · out " + fmtMoney(o.out) + " / 1M</span></div>";
+              }).join("")
+            : "<div class='py-1 text-neutral-400 font-mono text-[12px]'>no user-set prices — sheet prices apply</div>";
+        }
+        var form = document.getElementById("price-form");
+        var status = document.getElementById("po-status");
+        if (!form || !status) { return; }
+        form.addEventListener("submit", function (e) {
+          e.preventDefault();
+          var model = document.getElementById("po-model").value.trim();
+          var cnyIn = parseFloat(document.getElementById("po-in").value);
+          var cnyOut = parseFloat(document.getElementById("po-out").value);
+          if (!model || !isFinite(cnyIn) || !isFinite(cnyOut) || cnyIn < 0 || cnyOut < 0) {
+            status.textContent = "// model + in/out price required (>= 0)";
+            status.className = "mt-3 text-[12px] font-mono text-[#B91C1C]";
+            return;
+          }
+          var usdIn = cnyIn / RATE;
+          var usdOut = cnyOut / RATE;
+          var token = "";
+          try { token = new URLSearchParams(window.location.search).get("token") || ""; } catch (err) {}
+          fetch("dashboard/prices" + (token ? "?token=" + encodeURIComponent(token) : ""), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model: model, in: usdIn, out: usdOut })
+          }).then(function (res) {
+            if (!res.ok) { throw new Error("HTTP " + res.status); }
+            return res.json();
+          }).then(function (payload) {
+            status.textContent = "// saved: " + payload.model + " — takes effect on next request, no restart";
+            status.className = "mt-3 text-[12px] font-mono text-[#2F9E66]";
+          }).catch(function (err) {
+            status.textContent = "// save failed: " + err.message;
+            status.className = "mt-3 text-[12px] font-mono text-[#B91C1C]";
+          });
+        });
+      })();
+
+      // ---- Clock + toast ----
+      function tick() {
+        var node = document.getElementById("clock");
+        if (node) {
+          var d = new Date();
+          node.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()]
+            .map(function (n) { return String(n).padStart(2, "0"); }).join(":");
+        }
+      }
+      tick();
+      setInterval(tick, 1000);
+
+      var toastTimeout;
+      function showToast(message) {
+        var toast = document.getElementById("toast");
+        var msgEl = document.getElementById("toast-message");
+        if (!toast || !msgEl) { return; }
+        msgEl.textContent = message;
+        toast.classList.remove("hidden");
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(function () { toast.classList.add("hidden"); }, 2400);
+      }
+
+      function refreshDashboard() {
+        var icon = document.getElementById("refresh-icon");
+        if (icon) {
+          icon.style.transform = "rotate(360deg)";
+          setTimeout(function () { icon.style.transform = "rotate(0deg)"; }, 500);
+        }
+        showToast("Refreshing…");
+        window.location.reload();
+      }
+      window.showToast = showToast;
+      window.refreshDashboard = refreshDashboard;
+    })();
+    </script>
 </body>
 </html>
 """
-
 _CSS = """\
-:root {
-  --bg: #fafafa;
-  --panel: #ffffff;
-  --muted: #f5f5f5;
-  --line: #ececec;
-  --line-soft: #f1f1f1;
-  --ink: #1a1a1a;
-  --dim: #737373;
-  --faint: #a3a3a3;
-  --accent: #3476d8;
-  --accent-soft: #eaf1fb;
-  --ok: #087868;
-  --warn: #b45309;
-  --bad: #b91c1c;
-  --yellow: #f8c808;
-  --sans: "Figtree", "Inter", "SF Pro Text", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: "Geist Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-* { box-sizing: border-box; }
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    transition: none !important;
-    animation: none !important;
-  }
-}
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--sans);
-  font-size: 14px;
-  line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
-}
+        body {
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
 
-/* ---- chrome ---- */
-.topbar {
-  background: rgba(255,255,255,0.86);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--line);
-  padding: 0.85rem 1.75rem;
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 1rem; flex-wrap: wrap;
-  position: sticky; top: 0; z-index: 50;
-}
-.brand {
-  font-family: var(--mono);
-  font-size: 0.86rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  display: flex; align-items: center; gap: 0.55rem;
-}
-.brand .dot {
-  width: 9px; height: 9px; border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 0 3px rgba(22,163,74,0.15);
-}
-.brand .sep { color: var(--accent); margin: 0 0.15em; }
-.right { display: flex; align-items: center; gap: 1rem; }
-.clock {
-  font-family: var(--mono); font-size: 0.84rem;
-  color: var(--dim); font-variant-numeric: tabular-nums;
-}
-.sub {
-  font-size: 0.64rem; letter-spacing: 0.14em; text-transform: uppercase;
-  color: var(--faint); font-weight: 600;
-}
-.refresh-btn {
-  border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-  font-size: 0.7rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
-  padding: 0.42rem 0.9rem; border-radius: 8px; cursor: pointer;
-  transition: border-color .15s, background .15s, box-shadow .15s;
-}
-.refresh-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.refresh-btn:active { transform: translateY(1px); }
+        /* Architectural corner crosshair markers */
+        .corner-frame {
+            position: relative;
+            border: 1px solid #EBEBEB;
+            background: #FFFFFF;
+        }
+        .corner-frame::before,
+        .corner-frame::after {
+            content: '';
+            position: absolute;
+            width: 3px;
+            height: 3px;
+            background-color: #D4D4D8;
+            z-index: 10;
+        }
+        .corner-frame::before {
+            top: -2px;
+            left: -2px;
+        }
+        .corner-frame::after {
+            top: -2px;
+            right: -2px;
+        }
+        .corner-bottom-left,
+        .corner-bottom-right {
+            position: absolute;
+            width: 3px;
+            height: 3px;
+            background-color: #D4D4D8;
+            z-index: 10;
+        }
+        .corner-bottom-left {
+            bottom: -2px;
+            left: -2px;
+        }
+        .corner-bottom-right {
+            bottom: -2px;
+            right: -2px;
+        }
 
-main { max-width: 1160px; margin: 0 auto; padding: 2rem 1.5rem 4.5rem; }
+        .grid-cols-21 {
+            grid-template-columns: repeat(21, minmax(0, 1fr));
+        }
 
-/* ---- KPI cards ---- */
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 1rem;
-  margin-bottom: 1.5rem;
-}
-.kpi {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 1.1rem 1.2rem 1.05rem;
-  transition: box-shadow .18s, transform .18s, border-color .18s;
-}
-.kpi:hover { box-shadow: 0 6px 18px rgba(16,24,40,0.06); border-color: #d8dce5; }
-.kpi-label {
-  display: flex; align-items: center; gap: 0.5rem;
-  font-size: 0.64rem; font-weight: 700;
-  letter-spacing: 0.13em; text-transform: uppercase;
-  color: var(--dim); margin-bottom: 0.65rem;
-}
-.kpi-label::before {
-  content: ""; width: 8px; height: 8px; border-radius: 3px;
-  background: #c7cdd8;
-}
-.kpi.accent .kpi-label::before { background: var(--accent); }
-.kpi.violet .kpi-label::before { background: var(--accent); }
-.kpi.orange .kpi-label::before { background: var(--warn); }
-.kpi.green .kpi-label::before { background: var(--ok); }
-.kpi-value {
-  font-size: 2.3rem; font-weight: 700;
-  letter-spacing: -0.03em; line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-.kpi-note {
-  margin-top: 0.55rem;
-  font-size: 0.68rem; color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-.spark { width: 100%; height: 32px; display: block; margin-top: 0.7rem; }
-.kpi-seg { margin-top: 0.85rem; }
-
-/* ---- segmented bars ---- */
-.segbar { display: flex; gap: 3px; height: 10px; align-items: stretch; }
-.segbar .seg { flex: 1 1 0; min-width: 0; border-radius: 3px; background: #e9edf2; }
-.segbar .seg.fill { background: var(--accent); }
-.segbar.orange .seg.fill { background: var(--accent); }
-
-/* ---- panels & section headings ---- */
-.panel {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 1.3rem 1.5rem 1.45rem;
-  margin-bottom: 1.25rem;
-}
-.panel h2 {
-  font-family: var(--mono);
-  font-size: 0.68rem; font-weight: 600;
-  letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--dim);
-  margin: 0 0 1.1rem;
-  display: flex; justify-content: space-between; align-items: baseline;
-}
-.slashes { color: var(--accent); margin-right: 0.5em; }
-.hint {
-  color: var(--faint); letter-spacing: 0.06em;
-  font-family: var(--sans); font-weight: 500;
-}
-
-/* ---- charts ---- */
-.charts {
-  display: grid; grid-template-columns: 2fr 1fr;
-  gap: 1.25rem; margin-bottom: 1.25rem;
-}
-@media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
-.chart-box { position: relative; }
-.chart-box svg { display: block; }
-.tip {
-  position: absolute; pointer-events: none;
-  background: var(--ink); color: #fff;
-  padding: 0.5rem 0.7rem; font-size: 0.72rem; line-height: 1.5;
-  border-radius: 8px; opacity: 0; transition: opacity .15s;
-  white-space: nowrap; z-index: 20;
-  font-variant-numeric: tabular-nums;
-}
-.chart-legend {
-  display: flex; gap: 1.5rem; margin-top: 0.7rem;
-  font-size: 0.7rem; color: var(--dim);
-}
-.chart-legend span { display: inline-flex; align-items: center; gap: 0.45rem; }
-.chart-legend i { width: 8px; height: 8px; border-radius: 3px; display: inline-block; }
-.chart-legend .dim { color: var(--faint); }
-
-.donut-box { position: relative; width: 150px; margin: 0 auto; }
-.donut-box svg { display: block; }
-.donut-center {
-  position: absolute; inset: 0;
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  pointer-events: none;
-}
-.dc-value {
-  font-size: 1.35rem; font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.dc-label {
-  font-size: 0.6rem; letter-spacing: 0.14em;
-  color: var(--faint); text-transform: uppercase; font-weight: 600;
-}
-.donut-legend { margin-top: 1rem; }
-.dl-row {
-  display: grid; grid-template-columns: 10px 1fr auto auto;
-  gap: 0.55rem; align-items: center;
-  font-size: 0.74rem; padding: 0.28rem 0.35rem; border-radius: 6px;
-}
-.dl-row.top { background: var(--line-soft); }
-.dl-dot { width: 8px; height: 8px; border-radius: 3px; }
-.dl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.dl-n { color: var(--dim); font-variant-numeric: tabular-nums; }
-.dl-p { color: var(--dim); width: 2.8em; text-align: right; font-variant-numeric: tabular-nums; }
-
-/* ---- breakers ---- */
-.breaker-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 0.65rem;
-}
-.bcard {
-  display: flex; align-items: center; gap: 0.6rem;
-  border: 1px solid var(--line); border-radius: 10px;
-  padding: 0.65rem 0.8rem; background: var(--panel);
-}
-.bcard .bring { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.bcard.ok { border-color: #cde7df; background: #eff7f4; }
-.bcard.ok .bring { background: var(--ok); }
-.bcard.ok .bstate { color: var(--ok); }
-.bcard.bad { border-color: #f5d3d3; background: #fdf3f3; }
-.bcard.bad .bring { background: var(--bad); }
-.bcard.bad .bstate { color: var(--bad); }
-.bcard.warn { border-color: #f3ddc0; background: #fdf6eb; }
-.bcard.warn .bring { background: var(--warn); }
-.bcard.warn .bstate { color: var(--warn); }
-.bname { font-size: 0.76rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.bstate { font-size: 0.6rem; letter-spacing: 0.1em; text-transform: uppercase; font-weight: 700; }
-
-/* ---- top-models rows ---- */
-.trow-head {
-  display: grid;
-  grid-template-columns: minmax(170px, 1.6fr) 70px 84px 1.4fr 150px;
-  gap: 1rem; padding: 0 0.35rem 0.6rem;
-  font-size: 0.62rem; font-weight: 700; letter-spacing: 0.12em;
-  text-transform: uppercase; color: var(--faint);
-  border-bottom: 1px solid var(--line);
-}
-.trow {
-  display: grid;
-  grid-template-columns: minmax(170px, 1.6fr) 70px 84px 1.4fr 150px;
-  gap: 1rem; align-items: center;
-  padding: 0.6rem 0.35rem;
-  border-bottom: 1px solid var(--line-soft);
-  font-size: 0.78rem;
-}
-.trow:last-child { border-bottom: none; }
-.trow.low .tname { color: var(--bad); }
-.tname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.tn, .ttok { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
-.tshare { display: flex; align-items: center; gap: 0.6rem; }
-.tshare .segbar { flex: 1; }
-.tpct { width: 3.4em; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
-.tmeta { text-align: right; color: var(--faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
-.empty { color: var(--faint); font-size: 0.76rem; padding: 0.8rem 0; }
-
-/* ---- all-models (full pool) table ---- */
-.amhead, .amrow {
-  display: grid;
-  grid-template-columns: minmax(220px, 1.8fr) 92px 56px 46px 108px 78px 60px 72px 58px 84px;
-  gap: 0.85rem; align-items: center;
-}
-.amhead {
-  padding: 0 0.35rem 0.6rem;
-  font-size: 0.62rem; font-weight: 700; letter-spacing: 0.12em;
-  text-transform: uppercase; color: var(--faint);
-  border-bottom: 1px solid var(--line);
-}
-.amrow {
-  padding: 0.55rem 0.35rem;
-  border-bottom: 1px solid var(--line-soft);
-  font-size: 0.78rem;
-}
-.amrow:last-child { border-bottom: none; }
-.amrow:hover { background: var(--line-soft); }
-.am-name {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-weight: 500;
-}
-.am-prov, .am-ctx, .am-caps, .am-rank { color: var(--dim); font-size: 0.74rem; }
-.am-rank, .am-runs, .am-tok, .am-success { text-align: right; font-variant-numeric: tabular-nums; }
-.am-tier {
-  font-family: var(--mono); font-size: 0.68rem;
-  padding: 0.12rem 0.4rem; border-radius: 6px;
-  text-align: center; width: fit-content;
-}
-.am-tier.free { color: var(--ok); background: #eff7f4; }
-.am-tier.cheap { color: var(--warn); background: #fdf6eb; }
-.am-tier.mid { color: var(--accent); background: var(--accent-soft); }
-.am-tier.premium { color: var(--bad); background: #fdf3f3; }
-.am-health { font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; }
-.am-health.ok { color: var(--ok); }
-.am-health.bad { color: var(--bad); }
-.am-health.warn { color: var(--warn); }
-
-/* ---- chips ---- */
-.chips { display: flex; flex-wrap: wrap; gap: 0.55rem; }
-.chip {
-  font-family: var(--mono); font-size: 0.76rem;
-  border: 1px solid var(--line); border-radius: 8px;
-  padding: 0.34rem 0.75rem; background: var(--line-soft);
-}
-.chip .k { color: var(--ink); font-weight: 600; }
-.chip .v { color: var(--dim); margin-left: 0.6em; font-variant-numeric: tabular-nums; }
-
-/* ---- footer ---- */
-.foot {
-  border-top: 1px solid var(--line);
-  font-family: var(--mono); font-size: 0.62rem;
-  letter-spacing: 0.14em; color: var(--faint);
-  text-transform: uppercase; padding: 1.1rem 2rem; text-align: center;
-}
-
-/* ---- call history table ---- */
-table.hist { width: 100%; border-collapse: collapse; }
-table.hist th {
-  text-align: left; font-family: var(--mono);
-  font-size: 0.62rem; font-weight: 600; letter-spacing: 0.12em;
-  color: var(--faint); text-transform: uppercase;
-  padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--line);
-}
-table.hist td {
-  padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--line-soft);
-  font-size: 0.78rem; white-space: nowrap; color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-table.hist td.mono { color: var(--dim); }
-table.hist td.tname { max-width: 280px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-table.hist td.ok { color: var(--ok); font-size: 0.72rem; font-weight: 600; }
-table.hist td.bad { color: var(--bad); font-size: 0.72rem; font-weight: 600; }
-table.hist tbody tr:hover { background: var(--line-soft); }
-
-/* ---- price overrides ---- */
-.orow {
-  display: flex; justify-content: space-between; gap: 1rem;
-  padding: 0.55rem 0; border-bottom: 1px solid var(--line-soft);
-  font-size: 0.8rem;
-}
-.orow .oname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.orow .oprice { color: var(--dim); font-size: 0.75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.price-form {
-  display: grid; grid-template-columns: 2fr 1fr 1fr auto;
-  gap: 0.55rem; margin-top: 1.1rem;
-}
-.price-form input {
-  background: var(--panel); border: 1px solid #dde1e8; color: var(--ink);
-  font-size: 0.8rem; padding: 0.55rem 0.7rem; border-radius: 8px;
-  transition: border-color .15s, box-shadow .15s;
-}
-.price-form input:focus {
-  outline: none; border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.price-form button {
-  background: var(--ink); color: #fff; border: none; cursor: pointer;
-  font-size: 0.72rem; font-weight: 600; letter-spacing: 0.1em;
-  padding: 0.55rem 1.2rem; border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.18);
-  transition: background .15s, transform .1s;
-}
-.price-form button:hover { background: #000; }
-.price-form button:active { transform: translateY(1px); box-shadow: none; }
-.form-note { margin-top: 0.75rem; font-size: 0.72rem; color: var(--dim); }
-.form-note.ok { color: var(--ok); }
-.form-note.bad { color: var(--bad); }
-.mono { font-variant-numeric: tabular-nums; }
+        /* Custom subtle scrollbars */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #E4E4E7;
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #D4D4D8;
+        }
 """
 
 
