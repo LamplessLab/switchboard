@@ -23,6 +23,7 @@ _TOP_LEVEL_FIELDS = {
     "timeouts",
     "circuit_breaker",
     "decision_model",
+    "decider_model",
     "free_epsilon",
 }
 _AUTH_FIELDS = {"mode", "keys_file"}
@@ -137,6 +138,9 @@ def load_config(
         raise ValidationError("circuit_breaker.failure_threshold must be a positive integer")
     cooldown = _positive_number(breaker["cooldown_s"], "circuit_breaker.cooldown_s")
     decision_model = _load_decision_model(raw)
+    decider_model = raw.get("decider_model", "perplexity/pplx-decider-v1.3:free")
+    if not isinstance(decider_model, str) or not decider_model.strip():
+        raise ValidationError("decider_model must be a non-empty model slug")
     free_epsilon = raw.get("free_epsilon", 0.1)
     if not isinstance(free_epsilon, (int, float)) or isinstance(free_epsilon, bool):
         raise ValidationError("free_epsilon must be a number")
@@ -164,5 +168,6 @@ def load_config(
         breaker_failure_threshold=threshold,
         breaker_cooldown_s=cooldown,
         decision_model=decision_model,
+        decider_model=decider_model.strip(),
         free_epsilon=free_epsilon,
     )

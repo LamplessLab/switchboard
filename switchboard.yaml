@@ -43,3 +43,4 @@ spend_caps:
   ceiling_usd: 5.0
   window_s: 3600
 free_epsilon: 0.1
+decider_model: perplexity/pplx-decider-v1.3:free

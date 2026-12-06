@@ -282,6 +282,7 @@ free_epsilon
 timeouts
 circuit_breaker
 decision_model
+decider_model
 ```
 
 ```config-values
