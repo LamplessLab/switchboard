@@ -95,8 +95,29 @@ do not have its key.
 | `spend_caps` | mapping | yes | Shared spend ceiling and window. See [`spend_caps`](#spend_caps). |
 | `timeouts` | mapping | no | Per-class upstream timeout budgets; defaults to 30 s per class. See [`timeouts`](#timeouts). |
 | `circuit_breaker` | mapping | no | Consecutive-failure threshold and cooldown. See [`circuit_breaker`](#circuit_breaker). |
+| `decision_model` | mapping | no | Optional model-assisted request classifier. See [`decision_model`](#decision_model). |
+| `decider_model` | string | no | Model slug used by the decider health probe; defaults to `perplexity/pplx-decider-v1.3:free`. |
+| `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
+
+## `decision_model`
+
+This optional mapping configures the model-assisted routing policy. The loader
+requires exactly `model`, `provider`, and `enabled`; `model` and `provider`
+must be non-empty strings, and `enabled` must be a boolean. When enabled, the
+decider can choose a known capability class. If it is disabled, unavailable,
+or returns an unusable answer, routing falls back to the rules policy.
+
+```yaml
+decision_model:
+  model: perplexity/pplx-decider-v1.3:free
+  provider: openrouter
+  enabled: true
+```
+
+The decider requires `OPENROUTER_API_KEY` in the environment. Without a key,
+it abstains and the rules policy continues to handle requests.
 
 ## `providers`
 
