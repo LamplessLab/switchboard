@@ -102,3 +102,25 @@ def test_max_tokens_kept_on_nonazure(monkeypatch: pytest.MonkeyPatch) -> None:
     body = captured["body"]
     assert body["max_tokens"] == 32
     assert "max_completion_tokens" not in body
+
+
+def test_mercury_3_stream_uses_max_completion_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mercury 3 defaults to 256 tokens when sent the legacy field."""
+    captured = _capture(monkeypatch)
+    status, _payload = _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions",
+        {},
+        {
+            "model": "mercury-3",
+            "messages": [],
+            "max_tokens": 2048,
+            "stream": True,
+        },
+        1.0,
+    )
+    assert status == 200
+    body = captured["body"]
+    assert isinstance(body, dict)
+    assert "max_tokens" not in body
+    assert body["max_completion_tokens"] == 2048
+    assert body["stream"] is True
