@@ -16,13 +16,14 @@ substituted by this module. Secrets stay out of this file's handling because
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from switchboard.providers import ValidationError, parse_providers
 
 
-def read_doc(path: Path | str) -> dict:
+def read_doc(path: Path | str) -> dict[str, Any]:
     """Load the YAML config as a plain dict, or raise ValidationError."""
     p = Path(path)
     try:
@@ -38,7 +39,7 @@ def read_doc(path: Path | str) -> dict:
     return doc
 
 
-def write_doc(path: Path | str, doc: dict) -> None:
+def write_doc(path: Path | str, doc: dict[str, Any]) -> None:
     """Persist a config document, preserving section order and unicode."""
     text = yaml.safe_dump(
         doc,
@@ -49,21 +50,21 @@ def write_doc(path: Path | str, doc: dict) -> None:
     Path(path).write_text(text)
 
 
-def _providers(doc: dict) -> list:
+def _providers(doc: dict[str, Any]) -> list[Any]:
     providers = doc.get("providers")
     if not isinstance(providers, list):
         raise ValidationError("config.providers must be a list")
     return providers
 
 
-def _validate_providers(doc: dict) -> None:
+def _validate_providers(doc: dict[str, Any]) -> None:
     """Raise ValidationError if the providers section is malformed."""
     # parse_providers rejects unknown fields, missing required fields, bad
     # kinds/tiers/ranks/capabilities — the same gate the server boot uses.
     parse_providers({"providers": doc.get("providers")})
 
 
-def add_provider(path: Path | str, provider: dict) -> None:
+def add_provider(path: Path | str, provider: dict[str, Any]) -> None:
     """Append a provider to the config and persist it."""
     doc = read_doc(path)
     providers = _providers(doc)
@@ -89,7 +90,7 @@ def remove_provider(path: Path | str, name: str) -> None:
     write_doc(path, doc)
 
 
-def _find_model(doc: dict, provider: str, model: str) -> tuple[dict, dict] | None:
+def _find_model(doc: dict[str, Any], provider: str, model: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
     for p in _providers(doc):
         if isinstance(p, dict) and p.get("name") == provider:
             for m in p.get("models") or []:
