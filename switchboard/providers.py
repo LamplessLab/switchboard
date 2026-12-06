@@ -41,7 +41,9 @@ COST_TIERS = ("free", "cheap", "mid", "premium")
 _PROVIDER_FIELDS = frozenset(
     {"name", "kind", "base_url", "models", "cost_tier", "key_env", "api_key"}
 )
-_MODEL_FIELDS = frozenset({"name", "capabilities", "context_window", "rank"})
+_MODEL_FIELDS = frozenset(
+    {"name", "capabilities", "context_window", "rank", "enabled"}
+)
 _REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env", "api_key"}
 
 
@@ -101,6 +103,10 @@ class Model:
     capabilities: frozenset[str] = frozenset({"default"})
     context_window: int | None = None
     rank: int = 0
+    # When False the model is excluded from routing and the public /v1/models
+    # listing, but remains visible (with its on/off state) to the management
+    # API and dashboard so operators can re-enable it.
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         if not _is_str(self.name):
@@ -130,6 +136,10 @@ class Model:
         if not isinstance(self.rank, int) or isinstance(self.rank, bool) or self.rank < 0:
             raise ValidationError(
                 f"model {self.name!r}: rank must be a non-negative integer, got {self.rank!r}"
+            )
+        if not isinstance(self.enabled, bool):
+            raise ValidationError(
+                f"model {self.name!r}: enabled must be a boolean, got {self.enabled!r}"
             )
 
     def has(self, capability: str) -> bool:
@@ -243,7 +253,13 @@ def _parse_model(raw: object, where: str) -> Model:
     rank_raw = raw.get("rank", 0)
     if not isinstance(rank_raw, int) or isinstance(rank_raw, bool) or rank_raw < 0:
         raise ValidationError(f"{where}: 'rank' must be a non-negative integer, got {rank_raw!r}")
-    return Model(name, frozenset(caps), context_window=context_window, rank=rank_raw)
+    return Model(
+        name,
+        frozenset(caps),
+        context_window=context_window,
+        rank=rank_raw,
+        enabled=raw.get("enabled", True),
+    )
 
 
 def _parse_provider(raw: object, where: str) -> Provider:

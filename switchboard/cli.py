@@ -1,4 +1,10 @@
-"""lampd — switchboard control CLI."""
+"""lampd/switchboard — switchboard control CLI.
+
+Original ``lampd`` subcommands (probe, prices, capabilities, serve) are
+preserved. ``switchboard add|remove|enable|disable|list|models`` are the
+agent-friendly config-management operations: scriptable, JSON to stdout
+(unless ``--human``), exit non-zero on error.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,11 @@ import yaml
 from . import __version__
 from .capabilities import DEFAULT_OUT as CAPABILITIES_OUT
 from .capabilities import DEFAULT_PROBE as CAPABILITIES_PROBE
+from .configfile import (
+    add_provider,
+    remove_provider,
+    set_model_enabled,
+)
 from .price_source import (
     DEFAULT_FX_PATH,
     FetchFn,
@@ -25,6 +36,7 @@ from .price_source import (
 )
 from .prices import DEFAULT_SHEET
 from .probe import DEFAULT_CONFIG, DEFAULT_OUT, MAX_ENDPOINTS, summarize
+from .providers import ValidationError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,6 +81,52 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="run the switchboard endpoint (PLAN 2.4)")
     serve.add_argument("--config", default="switchboard.yaml")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+
+    # ---- agent-friendly management commands (new) ----
+    lst = sub.add_parser("list", help="list providers and their models")
+    lst.add_argument("--config", default="switchboard.yaml")
+    lst.add_argument("--human", action="store_true")
+    lst.set_defaults(func=_cmd_list)
+
+    models = sub.add_parser("models", help="list models (optionally for one provider)")
+    models.add_argument("provider", nargs="?")
+    models.add_argument("--config", default="switchboard.yaml")
+    models.add_argument("--human", action="store_true")
+    models.set_defaults(func=_cmd_models)
+
+    add = sub.add_parser("add", help="add a provider to the config")
+    add.add_argument("name", help="provider name")
+    add.add_argument("--kind", default="remote", choices=["local", "remote"])
+    add.add_argument("--base-url", required=True)
+    add.add_argument("--cost-tier", default="free", choices=["free", "cheap", "mid", "premium"])
+    add.add_argument("--key-env")
+    add.add_argument("--models", required=True, help="model[,capability,...]; e.g. 'gpt-4o,text,vision'")
+    add.add_argument("--config", default="switchboard.yaml")
+    add.add_argument("--human", action="store_true")
+    add.set_defaults(func=_cmd_add)
+
+    rm = sub.add_parser("remove", help="remove a provider from the config")
+    rm.add_argument("name", help="provider name")
+    rm.add_argument("--config", default="switchboard.yaml")
+    rm.add_argument("--human", action="store_true")
+    rm.set_defaults(func=_cmd_remove)
+
+    en = sub.add_parser("enable", help="enable a model for routing")
+    en.add_argument("model", help="model name")
+    en.add_argument("--provider", required=True)
+    en.add_argument("--config", default="switchboard.yaml")
+    en.add_argument("--human", action="store_true")
+    en.set_defaults(func=_cmd_enable)
+
+    dis = sub.add_parser("disable", help="disable a model for routing")
+    dis.add_argument("model", help="model name")
+    dis.add_argument("--provider", required=True)
+    dis.add_argument("--config", default="switchboard.yaml")
+    dis.add_argument("--human", action="store_true")
+    dis.set_defaults(func=_cmd_disable)
+
     return p
 
 
@@ -163,56 +221,182 @@ def _cmd_prices(
     return 0
 
 
+def _print(data: object, human: bool = False) -> None:
+    if human:
+        if isinstance(data, list):
+            for entry in data:
+                if isinstance(entry, dict):
+                    name = entry.get("name", entry.get("model", "?"))
+                    enabled = entry.get("enabled")
+                    flag = "" if enabled is None else (" (on)" if enabled else " (off)")
+                    print(f"- {name}{flag}")
+                else:
+                    print(f"- {entry}")
+        elif isinstance(data, dict) and "providers" in data:
+            for prov in data["providers"]:
+                print(f"[{prov.get('name')}]")
+                for mm in prov.get("models", []):
+                    flag = " (on)" if mm.get("enabled") else " (off)"
+                    print(f"  {mm.get('name')}{flag}")
+        else:
+            print(json.dumps(data, indent=2, default=str))
+    else:
+        print(json.dumps(data, indent=2, default=str))
+
+
+def _registry_doc(config: Path) -> dict:
+    from .configfile import read_doc
+
+    doc = read_doc(config)
+    providers = []
+    for prov in doc.get("providers") or []:
+        if not isinstance(prov, dict):
+            continue
+        models = [
+            {
+                "name": mm.get("name"),
+                "capabilities": sorted(mm.get("capabilities") or []),
+                "context_window": mm.get("context_window"),
+                "rank": mm.get("rank", 0),
+                "enabled": mm.get("enabled", True),
+            }
+            for mm in prov.get("models") or []
+            if isinstance(mm, dict)
+        ]
+        providers.append(
+            {
+                "name": prov.get("name"),
+                "kind": prov.get("kind"),
+                "base_url": prov.get("base_url"),
+                "cost_tier": prov.get("cost_tier"),
+                "key_env": prov.get("key_env"),
+                "models": models,
+            }
+        )
+    return {"config": str(config), "providers": providers}
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    _print(_registry_doc(Path(args.config)), args.human)
+    return 0
+
+
+def _cmd_models(args: argparse.Namespace) -> int:
+    doc = _registry_doc(Path(args.config))
+    providers = doc["providers"]
+    if args.provider:
+        providers = [pr for pr in providers if pr["name"] == args.provider]
+    models = []
+    for pr in providers:
+        for mm in pr["models"]:
+            models.append({**mm, "provider": pr["name"]})
+    _print(models, args.human)
+    return 0
+
+
+def _cmd_add(args: argparse.Namespace) -> int:
+    provider: dict = {
+        "name": args.name,
+        "kind": args.kind,
+        "base_url": args.base_url,
+        "cost_tier": args.cost_tier,
+    }
+    if args.key_env:
+        provider["key_env"] = args.key_env
+    models = []
+    for slug in args.models.split(","):
+        parts = [part.strip() for part in slug.split(",") if part.strip()]
+        if not parts:
+            continue
+        capabilities = parts[1:] or ["default"]
+        models.append({"name": parts[0], "capabilities": capabilities})
+    if not models:
+        raise ValidationError("add: at least one model slug is required")
+    provider["models"] = models
+    add_provider(args.config, provider)
+    _print({"ok": True, "action": "add", "provider": args.name, "models": [m["name"] for m in models]}, args.human)
+    return 0
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    remove_provider(args.config, args.name)
+    _print({"ok": True, "action": "remove", "provider": args.name}, args.human)
+    return 0
+
+
+def _cmd_enable(args: argparse.Namespace) -> int:
+    set_model_enabled(args.config, args.provider, args.model, enabled=True)
+    _print({"ok": True, "action": "enable", "provider": args.provider, "model": args.model}, args.human)
+    return 0
+
+
+def _cmd_disable(args: argparse.Namespace) -> int:
+    set_model_enabled(args.config, args.provider, args.model, enabled=False)
+    _print({"ok": True, "action": "disable", "provider": args.provider, "model": args.model}, args.human)
+    return 0
+
+
 def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "prices" and args.dry_run and not args.source:
         print("--dry-run only applies with --source", file=sys.stderr)
         return 2
-    if args.cmd == "probe":
-        from .probe import run_probe
+    try:
+        if args.cmd == "probe":
+            from .probe import run_probe
 
-        results = run_probe(
-            config_path=Path(args.config),
-            out_path=Path(args.out),
-            timeout=args.timeout,
-            limit=args.limit,
-        )
-        for line in summarize(results):
-            print(line)
-        dead = sum(1 for r in results if not r["alive"])
-        print(f"{len(results) - dead}/{len(results)} alive -> {args.out}")
-        return 0
-    if args.cmd == "prices":
-        return _cmd_prices(
-            Path(args.probe),
-            Path(args.sheet),
-            audit=args.audit,
-            source=args.source,
-            dry_run=args.dry_run,
-            fetch=fetch,
-            fx_path=Path(args.fx),
-        )
-    if args.cmd == "capabilities":
-        from .capabilities import run_capabilities
+            results = run_probe(
+                config_path=Path(args.config),
+                out_path=Path(args.out),
+                timeout=args.timeout,
+                limit=args.limit,
+            )
+            for line in summarize(results):
+                print(line)
+            dead = sum(1 for r in results if not r["alive"])
+            print(f"{len(results) - dead}/{len(results)} alive -> {args.out}")
+            return 0
+        if args.cmd == "prices":
+            return _cmd_prices(
+                Path(args.probe),
+                Path(args.sheet),
+                audit=args.audit,
+                source=args.source,
+                dry_run=args.dry_run,
+                fetch=fetch,
+                fx_path=Path(args.fx),
+            )
+        if args.cmd == "capabilities":
+            from .capabilities import run_capabilities
 
-        results = run_capabilities(Path(args.probe), Path(args.out), dry_run=args.dry_run)
-        for result in results:
-            print(json.dumps(result, sort_keys=True))
-        if args.dry_run:
-            print(f"{len(results)} model probes planned (no files written)")
-        else:
-            print(f"{len(results)} model capabilities -> {args.out}")
-        return 0
-    if args.cmd == "serve":
-        from .launcher import serve
-        from .providers import ValidationError
+            results = run_capabilities(Path(args.probe), Path(args.out), dry_run=args.dry_run)
+            for result in results:
+                print(json.dumps(result, sort_keys=True))
+            if args.dry_run:
+                print(f"{len(results)} model probes planned (no files written)")
+            else:
+                print(f"{len(results)} model capabilities -> {args.out}")
+            return 0
+        if args.cmd == "serve":
+            from .launcher import serve
 
-        try:
-            serve(args.config)
-        except ValidationError as error:
-            print(str(error), file=sys.stderr)
-            return 2
-        return 0
+            serve(args.config, host=args.host, port=args.port)
+            return 0
+        if args.cmd == "list":
+            return _cmd_list(args)
+        if args.cmd == "models":
+            return _cmd_models(args)
+        if args.cmd == "add":
+            return _cmd_add(args)
+        if args.cmd == "remove":
+            return _cmd_remove(args)
+        if args.cmd == "enable":
+            return _cmd_enable(args)
+        if args.cmd == "disable":
+            return _cmd_disable(args)
+    except ValidationError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     build_parser().print_help()
     return 0
 

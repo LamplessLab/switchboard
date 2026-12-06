@@ -272,6 +272,7 @@ providers[].models[].name
 providers[].models[].capabilities
 providers[].models[].context_window
 providers[].models[].rank
+providers[].models[].enabled
 auth
 auth.mode
 auth.keys_file

@@ -1,0 +1,110 @@
+"""Read/write the on-disk switchboard YAML config.
+
+This module is the bridge between the agent-friendly CLI (and the management
+API) and the config file on disk. It mutates a YAML document in place, then
+validates the *providers* section against the same schema the server boot
+uses, so a mutation can never leave the file in a state the server would
+refuse to load.
+
+Only the ``providers`` section is touched here. The rest of the document
+(auth, spend caps, breakers, …) is loaded, preserved verbatim, and written
+back unchanged, including ``${ENV}`` references — nothing is resolved or
+substituted by this module. Secrets stay out of this file's handling because
+``key_env`` (a variable *name*) is what it stores, never key material.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+from switchboard.providers import ValidationError, parse_providers
+
+
+def read_doc(path: Path | str) -> dict:
+    """Load the YAML config as a plain dict, or raise ValidationError."""
+    p = Path(path)
+    try:
+        text = p.read_text()
+    except OSError as exc:
+        raise ValidationError(f"cannot read config {p}: {exc}") from exc
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValidationError(f"{p}: invalid YAML: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValidationError("config must be a mapping of top-level sections")
+    return doc
+
+
+def write_doc(path: Path | str, doc: dict) -> None:
+    """Persist a config document, preserving section order and unicode."""
+    text = yaml.safe_dump(
+        doc,
+        sort_keys=False,
+        default_flow_style=False,
+        allow_unicode=True,
+    )
+    Path(path).write_text(text)
+
+
+def _providers(doc: dict) -> list:
+    providers = doc.get("providers")
+    if not isinstance(providers, list):
+        raise ValidationError("config.providers must be a list")
+    return providers
+
+
+def _validate_providers(doc: dict) -> None:
+    """Raise ValidationError if the providers section is malformed."""
+    # parse_providers rejects unknown fields, missing required fields, bad
+    # kinds/tiers/ranks/capabilities — the same gate the server boot uses.
+    parse_providers({"providers": doc.get("providers")})
+
+
+def add_provider(path: Path | str, provider: dict) -> None:
+    """Append a provider to the config and persist it."""
+    doc = read_doc(path)
+    providers = _providers(doc)
+    name = provider.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("provider 'name' must be a non-empty string")
+    if any(isinstance(p, dict) and p.get("name") == name for p in providers):
+        raise ValidationError(f"provider {name!r} already exists")
+    providers.append(provider)
+    _validate_providers(doc)
+    write_doc(path, doc)
+
+
+def remove_provider(path: Path | str, name: str) -> None:
+    """Remove a provider by name and persist the result."""
+    doc = read_doc(path)
+    providers = _providers(doc)
+    kept = [p for p in providers if not (isinstance(p, dict) and p.get("name") == name)]
+    if len(kept) == len(providers):
+        raise ValidationError(f"provider {name!r} not found")
+    doc["providers"] = kept
+    _validate_providers(doc)
+    write_doc(path, doc)
+
+
+def _find_model(doc: dict, provider: str, model: str) -> tuple[dict, dict] | None:
+    for p in _providers(doc):
+        if isinstance(p, dict) and p.get("name") == provider:
+            for m in p.get("models") or []:
+                if isinstance(m, dict) and m.get("name") == model:
+                    return p, m
+    return None
+
+
+def set_model_enabled(path: Path | str, provider: str, model: str, enabled: bool) -> None:
+    """Set a model's enabled flag and persist the config."""
+    doc = read_doc(path)
+    found = _find_model(doc, provider, model)
+    if found is None:
+        raise ValidationError(f"model {model!r} not found under provider {provider!r}")
+    _, m = found
+    m["enabled"] = enabled
+    _validate_providers(doc)
+    write_doc(path, doc)

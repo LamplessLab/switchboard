@@ -114,7 +114,7 @@ def rank_candidates(providers: Iterable[Provider], required: frozenset[str]) -> 
         Candidate(provider=provider.name, cost_tier=provider.cost_tier, model=model)
         for provider in providers
         for model in provider.models
-        if _satisfies(model, required)
+        if model.enabled and _satisfies(model, required)
     ]
     return sorted(
         candidates,

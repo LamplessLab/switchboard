@@ -12,6 +12,7 @@ dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.6", "mypy>=1.10", "types-PyYAML"]
 
 [project.scripts]
 lampd = "switchboard.cli:main"
+switchboard = "switchboard.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["switchboard*"]

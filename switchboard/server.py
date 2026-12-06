@@ -44,6 +44,11 @@ from switchboard.availability import (
     choose,
 )
 from switchboard.canary import CanaryMonitor
+from switchboard.configfile import (
+    add_provider,
+    remove_provider,
+    set_model_enabled,
+)
 from switchboard.cost import (
     UserSpendError,
     Window,
@@ -60,7 +65,7 @@ from switchboard.price_overrides import (
     save_overrides,
 )
 from switchboard.prices import Price
-from switchboard.providers import Provider
+from switchboard.providers import Provider, ValidationError
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
 
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
@@ -191,6 +196,9 @@ class ProxyConfig:
     # PLAN 5.1: "single" (shared bearer token, default) or "keys" (per-user
     # store). Fail closed: anything else resolves to no authenticated user.
     auth_mode: str = AUTH_MODE_SINGLE
+    # path to the on-disk config file (set by load_config); used by the
+    # management API to persist provider/model edits
+    config_path: str | None = None
     # path to the per-user key store; only meaningful when auth_mode == "keys"
     keys_file: str | None = None
     # injected key store (tests); when None in keys mode the server opens
@@ -1042,11 +1050,16 @@ class _Handler(BaseHTTPRequestHandler):
             data = []
             for provider in self.config.providers:
                 for model in provider.models:
+                    if not model.enabled:
+                        continue
                     data.append(
                         {
                             "id": model.name,
                             "object": "model",
                             "owned_by": provider.name,
+                            "capabilities": sorted(model.capabilities),
+                            "context_window": model.context_window,
+                            "rank": model.rank,
                         }
                     )
             self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
@@ -1061,8 +1074,92 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, self._dashboard_data())
             self._log_request(klass="text", outcome="ok")
             return
+        if path == "/api/providers":
+            self._handle_api_providers_get()
+            return
+        m = re.match(r"^/api/providers/([^/]+)/models/([^/]+)$", path)
+        if m and self.command == "PATCH":
+            self._handle_api_model_patch(m.group(1), m.group(2))
+            return
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
         self._log_request(klass="text", outcome="error")
+
+    def _handle_api_providers_get(self) -> None:
+        """GET /api/providers: full provider/model registry in JSON."""
+        data = []
+        for provider in self.config.providers:
+            data.append(
+                {
+                    "name": provider.name,
+                    "kind": provider.kind,
+                    "base_url": provider.base_url,
+                    "cost_tier": provider.cost_tier,
+                    "key_env": provider.key_env,
+                    "shared": provider.shared,
+                    "models": [
+                        {
+                            "name": model.name,
+                            "enabled": model.enabled,
+                            "capabilities": sorted(model.capabilities),
+                            "context_window": model.context_window,
+                            "rank": model.rank,
+                        }
+                        for model in provider.models
+                    ],
+                }
+            )
+        self._send_json(HTTPStatus.OK, {"providers": data})
+
+    def _handle_api_model_patch(self, provider_name: str, model_name: str) -> None:
+        """PATCH /api/providers/<p>/models/<m>: enable/disable a model.
+
+        Body: ``{"enabled": bool}``. Persists to the on-disk config file,
+        then reloads the live provider pool so routing reflects the change
+        without a restart.
+        """
+        try:
+            payload = _read_json_body(self)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            return
+        if not isinstance(payload, dict) or "enabled" not in payload:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error('body must include "enabled": true|false', "invalid_request_error"),
+            )
+            return
+        enabled = payload["enabled"]
+        if not isinstance(enabled, bool):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error('"enabled" must be a boolean', "invalid_request_error"),
+            )
+            return
+        if not self.config.config_path:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error("management API disabled: no config path is bound", "invalid_request_error"),
+            )
+            return
+        try:
+            set_model_enabled(self.config.config_path, provider_name, model_name, enabled)
+        except ValidationError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            return
+        # Reload the provider pool from disk so routing reflects the edit.
+        try:
+            self._reload_providers()
+        except ValidationError as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, _json_error(str(exc), "server_error"))
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "provider": provider_name, "model": model_name, "enabled": enabled})
+
+    def _reload_providers(self) -> None:
+        """Re-parse providers from the config file and swap the live pool."""
+        from switchboard.config import load_config
+
+        cfg = load_config(Path(self.config.config_path))
+        self.config.providers = cfg.providers
 
     def _handle_price_override(self) -> None:
         """Dashboard price editor: set one model's USD-in/out per 1M tokens.
@@ -1133,6 +1230,19 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         self._handle_price_override()
+
+    def do_PATCH(self) -> None:
+        self._begin_request()
+        if not self._authorized():
+            self._log_request(klass="text", outcome="denied")
+            return
+        path = self.path.split("?", 1)[0]
+        m = re.match(r"^/api/providers/([^/]+)/models/([^/]+)$", path)
+        if m:
+            self._handle_api_model_patch(m.group(1), m.group(2))
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+        self._log_request(klass="text", outcome="error")
 
     def do_POST(self) -> None:
         self._begin_request()

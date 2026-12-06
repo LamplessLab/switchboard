@@ -159,6 +159,7 @@ def load_config(
         # tripped breaker's cooldown never elapses, so the provider stays
         # excluded forever and explicit-model requests fail on every retry.
         now=time.time,
+        config_path=str(config_path),
         env={"SWITCHBOARD_AUTH_TOKEN": environment["SWITCHBOARD_AUTH_TOKEN"]}
         if mode == "single"
         else {},
