@@ -228,7 +228,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <section class="space-y-4">
                 <div class="flex items-center justify-between">
                     <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
-                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Breakers
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Providers
                     </h2>
                     <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">per upstream</span>
                 </div>
