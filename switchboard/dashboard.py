@@ -56,7 +56,7 @@ __CSS__
   </div>
   <div class="right">
     <span class="clock" id="clock">--:--:--</span>
-    <span class="sub">router.lampless.cn</span>
+    <span class="sub" id="host-label">__HOST__</span>
     <button class="refresh-btn" id="refresh-btn" type="button">Refresh</button>
   </div>
 </header>
@@ -1354,13 +1354,14 @@ def _all_model_rows(all_models: Sequence[Mapping[str, Any]]) -> list[str]:
     return rows
 
 
-def render_dashboard_html(data: Mapping[str, Any]) -> str:
+def render_dashboard_html(data: Mapping[str, Any], host: str = "") -> str:
     """Render the single self-contained HTML page for a snapshot."""
     models = data.get("models") or []
     classes = data.get("classes") or []
     breakers = data.get("breakers") or []
     replacements = {
         "__CSS__": _CSS,
+        "__HOST__": escape(host),
         "__REQ_1H__": str(data.get("requests_last_1h", 0)),
         "__REQ_24H__": str(data.get("requests_last_24h", 0)),
         "__MODELS_ROWS__": "\n".join(_model_rows(models)),

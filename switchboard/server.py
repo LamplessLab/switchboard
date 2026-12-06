@@ -940,7 +940,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._log_request(klass="text", outcome="ok")
             return
         if path == "/dashboard":
-            html = render_dashboard_html(self._dashboard_data())
+            html = render_dashboard_html(self._dashboard_data(), host=self.headers.get("Host", ""))
             self._send_html(HTTPStatus.OK, html)
             self._log_request(klass="text", outcome="ok")
             return

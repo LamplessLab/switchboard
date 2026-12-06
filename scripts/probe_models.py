@@ -26,8 +26,15 @@ from typing import Any
 
 import yaml
 
-DEFAULT_CONFIG = Path.home() / "switchboard-hosted" / "lampless.yaml"
-DEFAULT_BASE_URL = "https://router.lampless.cn"
+DEFAULT_CONFIG = Path(
+    os.environ.get(
+        "SWITCHBOARD_HOSTED_CONFIG",
+        str(Path.home() / "switchboard-hosted" / "lampless.yaml"),
+    )
+)
+DEFAULT_BASE_URL = os.environ.get(
+    "SWITCHBOARD_BASE_URL", "http://127.0.0.1:8000"
+)
 USER_AGENT = "switchboard-probe/1.0"
 PING_TIMEOUT_S = 45.0
 PING_BODY: dict[str, Any] = {

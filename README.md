@@ -138,13 +138,6 @@ LM Studio — any OpenAI-compatible `base_url`), an auth mode (`single` = one be
 token, `keys` = per-user API keys), and spend caps. Keys are read from the
 environment at boot and never written to disk.
 
-Hosted (router.lampless.cn)
-
-A Cloudflare-tunneled instance behind subdomain `router.lampless.cn`, per-user
-API keys, per-user spend caps, and the same golden eval set running nightly
-against the deployed pool. The hosted instance is just the self-hosted config
-with auth in `keys` mode.
-
 Upstream contract: OpenAI-compatible chat completions only. Anything that speaks
 that protocol is a provider — that is what makes local models (Ollama, vLLM)
 first-class citizens instead of a special case.
@@ -221,7 +214,7 @@ The switchboard's contribution is narrow and specific: **capability superset rou
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
 
 ## Quick Install
 
@@ -231,11 +224,3 @@ MIT
 Copy `switchboard.yaml`, export `SWITCHBOARD_AUTH_TOKEN=<token>`, then run:
 
     lampd serve --config switchboard.yaml
-
-## Hosted
-
-The hosted deployment is the self-hosted instance behind
-`router.lampless.cn` via a Cloudflare Tunnel: per-user keys, per-user
-spend caps, and the nightly golden eval. See
-[docs/HOSTED.md](docs/HOSTED.md) for the tunnel config, hostname setup,
-key rotation, and nightly eval wiring.

@@ -36,7 +36,7 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106", "S311"]
-# Probe/ops scripts hit operator-provided URLs (router.lampless.cn, local hosts)
+# Probe/ops scripts hit operator-provided URLs (env-configurable, local hosts)
 "scripts/*" = ["S603", "S607", "S310"]
 # logging.py keeps a long-lived append handle for SWITCHBOARD_LOG_FILE;
 # a context manager would close it between records.
