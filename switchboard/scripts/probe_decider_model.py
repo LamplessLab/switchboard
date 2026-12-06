@@ -13,22 +13,10 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
-import yaml
+from switchboard.decider_probe import configured_model
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "switchboard.yaml"
 COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "perplexity/pplx-decider-v1.3:free"
-
-
-def configured_model(path: Path) -> str:
-    """Read and validate the configured decider slug."""
-    document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    model = document.get("decider_model", DEFAULT_MODEL) if isinstance(document, dict) else None
-    if not isinstance(model, str) or not model.strip():
-        raise ValueError("decider_model must be a non-empty model slug")
-    return model.strip()
-
-
 def probe(model: str, api_key: str, timeout: float = 20.0) -> tuple[bool, int, str | None]:
     """Send a minimal completion and return success, latency, and error class."""
     started = time.perf_counter()
@@ -61,12 +49,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=20.0)
     args = parser.parse_args(argv)
     model = ""
+    provider = ""
+    enabled = True
     started = time.perf_counter()
     try:
-        model = configured_model(args.config)
-        ok, latency_ms, error_class = probe(
-            model, os.environ.get("OPENROUTER_API_KEY", ""), args.timeout
-        )
+        model, provider, enabled = configured_model(args.config)
+        if provider != "openrouter":
+            ok, latency_ms, error_class = False, 0, "UnsupportedProvider"
+        elif not enabled:
+            ok, latency_ms, error_class = True, 0, None
+        else:
+            ok, latency_ms, error_class = probe(
+                model, os.environ.get("OPENROUTER_API_KEY", ""), args.timeout
+            )
     except Exception as exc:
         ok = False
         latency_ms = round((time.perf_counter() - started) * 1000)
@@ -75,7 +70,16 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "model": model,
-                "ok": ok,
+                "status": (
+                    "disabled"
+                    if not enabled
+                    else "ok"
+                    if ok
+                    else "402"
+                    if error_class == "HTTP402"
+                    else "other"
+                ),
+                "provider": provider,
                 "latency_ms": latency_ms,
                 "error_class": error_class,
                 "ts": datetime.now(UTC).isoformat(),

@@ -14,8 +14,9 @@ from switchboard.decider_probe import (
     configured_model,
     probe,
 )
+from scripts.decider_health import main as health_main
 from switchboard.scripts.probe_decider_model import configured_model as script_configured_model
-from switchboard.scripts.probe_decider_model import main
+from switchboard.scripts.probe_decider_model import main as cron_main
 
 
 @pytest.mark.parametrize(
@@ -47,27 +48,34 @@ def test_probe_maps_transport_errors_and_missing_key_to_other() -> None:
     assert probe("") == "other"
 
 
-def test_script_configured_model_reads_decider_slug(tmp_path: Any) -> None:
+def test_script_configured_model_uses_shared_configured_model(tmp_path: Any) -> None:
     config = tmp_path / "switchboard.yaml"
-    config.write_text("decider_model: vendor/model\n", encoding="utf-8")
-    assert script_configured_model(config) == "vendor/model"
+    config.write_text(
+        "decision_model:\n  model: auto\n  provider: openrouter\n  enabled: true\n",
+        encoding="utf-8",
+    )
+    assert script_configured_model(config) == (DEFAULT_MODEL, "openrouter", True)
 
 
 def test_cron_entrypoint_emits_structured_json(
     monkeypatch: Any, tmp_path: Any, capsys: Any
 ) -> None:
     config = tmp_path / "switchboard.yaml"
-    config.write_text("decider_model: vendor/model\n", encoding="utf-8")
+    config.write_text(
+        "decision_model:\n  model: vendor/model\n  provider: openrouter\n  enabled: true\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr(
         "switchboard.scripts.probe_decider_model.probe",
         lambda model, api_key, timeout: (True, 17, None),
     )
 
-    assert main(["--config", str(config)]) == 0
+    assert cron_main(["--config", str(config)]) == 0
     record = json.loads(capsys.readouterr().out)
     assert record["model"] == "vendor/model"
-    assert record["ok"] is True
+    assert record["provider"] == "openrouter"
+    assert record["status"] == "ok"
     assert record["latency_ms"] == 17
     assert record["error_class"] is None
     assert record["ts"]
@@ -77,15 +85,38 @@ def test_cron_entrypoint_exits_nonzero_when_probe_fails(
     monkeypatch: Any, tmp_path: Any, capsys: Any
 ) -> None:
     config = tmp_path / "switchboard.yaml"
-    config.write_text("decider_model: vendor/model\n", encoding="utf-8")
+    config.write_text(
+        "decision_model:\n  model: vendor/model\n  provider: openrouter\n  enabled: true\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr(
         "switchboard.scripts.probe_decider_model.probe",
         lambda model, api_key, timeout: (False, 8, "HTTP402"),
     )
 
-    assert main(["--config", str(config)]) == 1
-    assert json.loads(capsys.readouterr().out)["error_class"] == "HTTP402"
+    assert cron_main(["--config", str(config)]) == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_class"] == "HTTP402"
+    assert record["status"] == "402"
+
+
+def test_health_entrypoint_reads_nested_schema_and_resolves_auto(
+    monkeypatch: Any, tmp_path: Any, capsys: Any
+) -> None:
+    config = tmp_path / "switchboard.yaml"
+    config.write_text(
+        "decision_model:\n  model: auto\n  provider: openrouter\n  enabled: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "switchboard.decider_probe.probe", lambda *args, **kwargs: "ok"
+    )
+
+    assert health_main(["--config", str(config)]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record == {"status": "ok", "model": DEFAULT_MODEL, "provider": "openrouter"}
 
 
 def test_configured_model_reads_nested_schema_and_resolves_auto(tmp_path: Any) -> None:
