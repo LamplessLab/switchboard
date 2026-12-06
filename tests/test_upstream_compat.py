@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
+from typing import ClassVar
 
 import pytest
 
@@ -29,7 +30,7 @@ class _FakeResponse:
 
 
 class _ChunkedResponse(_FakeResponse):
-    headers = {"Content-Type": "text/event-stream"}
+    headers: ClassVar[dict[str, str]] = {"Content-Type": "text/event-stream"}
 
     def __init__(self) -> None:
         self.chunks = iter(

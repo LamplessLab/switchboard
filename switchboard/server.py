@@ -18,7 +18,7 @@ import os
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,7 +75,7 @@ class _SSEStream:
     def __init__(self, response: Any):
         self.response = response
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bytes]:
         while True:
             read = getattr(self.response, "read1", self.response.read)
             chunk = read(8192)
@@ -85,6 +85,7 @@ class _SSEStream:
 
     def close(self) -> None:
         self.response.close()
+
 
 # Capacity-shaped 4xx: upstream too busy, request too large for that model.
 # These are retryable against a different ranked candidate; a genuine
@@ -635,7 +636,7 @@ def _provider_by_name(providers: Sequence[Provider], name: str) -> Provider:
 
 def _http_transport(
     url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, dict[str, Any] | _SSEStream]:
     # Upstream compat: stream_options is only valid with stream:true
     # (e.g. SiliconFlow 400s without it). Strip on non-stream requests.
     if not body.get("stream"):
@@ -662,7 +663,8 @@ def _http_transport(
         # Streaming path: keep the response open until the handler has
         # consumed it. Non-SSE bodies keep the buffered JSON behavior.
         response_headers = getattr(resp, "headers", {})
-        if body.get("stream") and "text/event-stream" in response_headers.get("Content-Type", "").lower():
+        content_type = response_headers.get("Content-Type", "")
+        if body.get("stream") and "text/event-stream" in content_type.lower():
             return resp.status, _SSEStream(resp)
         with resp:
             payload = json.loads(resp.read().decode("utf-8"))
@@ -1444,9 +1446,10 @@ class _Handler(BaseHTTPRequestHandler):
                         },
                         now=self.config.now(),
                     )
-                raw_stream = (
-                    self._send_sse_stream(upstream) if isinstance(upstream, _SSEStream) else upstream
-                )
+                if isinstance(upstream, _SSEStream):
+                    raw_stream = self._send_sse_stream(upstream)
+                else:
+                    raw_stream = upstream
                 if isinstance(upstream, bytes):
                     self._send_stream_bytes(upstream)
                 tok_in, tok_out = _extract_sse_usage(raw_stream, tokens_in, tokens_out)
