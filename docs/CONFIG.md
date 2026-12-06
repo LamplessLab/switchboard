@@ -278,6 +278,7 @@ auth.keys_file
 spend_caps
 spend_caps.ceiling_usd
 spend_caps.window_s
+free_epsilon
 timeouts
 circuit_breaker
 decision_model
