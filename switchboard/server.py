@@ -1567,6 +1567,14 @@ class _Handler(BaseHTTPRequestHandler):
                 failure_threshold=self.config.breaker_failure_threshold,
                 cooldown_s=self.config.breaker_cooldown_s,
             )
+            if model_not_found and self.config.config_path is not None:
+                try:
+                    set_model_enabled(self.config.config_path, chosen_provider, chosen_model, False)
+                    self._reload_providers()
+                except ValidationError:
+                    # Keep the request's failover behavior if quarantine cannot
+                    # be persisted; the breaker still protects this process.
+                    pass
             if failover_worthy:
                 last_status = status
                 last_upstream = (
