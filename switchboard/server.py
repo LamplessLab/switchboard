@@ -476,8 +476,7 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             )
             if model_state.mode == "open":
                 raise LookupError(
-                    f"model {requested!r} is temporarily unavailable "
-                    f"(model breaker open)"
+                    f"model {requested!r} is temporarily unavailable (model breaker open)"
                 )
             if provider_state.mode == "open":
                 raise LookupError(

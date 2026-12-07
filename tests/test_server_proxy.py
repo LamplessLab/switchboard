@@ -13,6 +13,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
+
 from switchboard.availability import BreakerState
 from switchboard.prices import Price
 from switchboard.providers import Model, Provider
@@ -21,6 +23,7 @@ from switchboard.server import (
     LATENCY_WINDOW_SIZE,
     ProxyConfig,
     _filter_by_context,
+    _select_candidate,
     latency_percentiles,
     make_server,
 )
@@ -743,6 +746,50 @@ def test_provider_breaker_opens_after_all_models_fail() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_explicit_select_candidate_respects_model_and_provider_breakers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The explicit-model path of _select_candidate must report WHY a named
+    # model is unroutable: an open MODEL breaker says "model breaker open",
+    # an open PROVIDER breaker says "provider ... breaker open" — never the
+    # generic "no model available" (which reads like a capability lie).
+    # Production routes auto-only, so the explicit name is monkeypatched in.
+    provider = _provider("nim", "free", [("model-a", frozenset({"text"}))])
+    sheet = {"model-a": Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04")}
+    now = 1000.0
+    monkeypatch.setattr("switchboard.server._resolve_model_name", lambda _payload: "model-a")
+
+    def make_config() -> ProxyConfig:
+        return ProxyConfig(
+            providers=[provider],
+            sheet=sheet,
+            now=lambda: now,
+            breaker_failure_threshold=3,
+            breaker_cooldown_s=60,
+        )
+
+    payload = {"messages": [{"role": "user", "content": "hello"}]}
+
+    # 1) healthy -> selects model-a
+    cfg = make_config()
+    cand = _select_candidate(cfg, payload)
+    assert cand.model.name == "model-a"
+
+    # 2) model breaker open -> "model breaker open"
+    cfg = make_config()
+    cfg.breaker_states["nim/model-a"] = BreakerState("open", consecutive_failures=1, opened_at=now)
+    with pytest.raises(LookupError) as excinfo:
+        _select_candidate(cfg, payload)
+    assert "model breaker open" in str(excinfo.value)
+
+    # 3) provider breaker open (model closed) -> "provider breaker open"
+    cfg = make_config()
+    cfg.breaker_states["nim"] = BreakerState("open", consecutive_failures=1, opened_at=now)
+    with pytest.raises(LookupError) as excinfo:
+        _select_candidate(cfg, payload)
+    assert "provider 'nim' breaker open" in str(excinfo.value)
 
 
 def test_failover_forwards_chosen_model_name() -> None:
