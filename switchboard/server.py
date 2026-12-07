@@ -461,16 +461,28 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             raise LookupError(f"no model available for request (model={requested!r})")
         ranked = [c for c in available if c.model.name == requested]
         if not ranked:
-            state = breaker_transition(
-                config.breaker_states.get(all_matches[0].provider, BreakerState()),
+            match = all_matches[0]
+            provider_state = breaker_transition(
+                config.breaker_states.get(match.provider, BreakerState()),
                 now=now,
                 failure_threshold=config.breaker_failure_threshold,
                 cooldown_s=config.breaker_cooldown_s,
             )
-            if state.mode == "open":
+            model_state = breaker_transition(
+                config.breaker_states.get(_model_breaker_key(match), BreakerState()),
+                now=now,
+                failure_threshold=config.breaker_failure_threshold,
+                cooldown_s=config.breaker_cooldown_s,
+            )
+            if model_state.mode == "open":
                 raise LookupError(
                     f"model {requested!r} is temporarily unavailable "
-                    f"(provider {all_matches[0].provider!r} breaker open)"
+                    f"(model breaker open)"
+                )
+            if provider_state.mode == "open":
+                raise LookupError(
+                    f"model {requested!r} is temporarily unavailable "
+                    f"(provider {match.provider!r} breaker open)"
                 )
             raise LookupError(f"no model available for request (model={requested!r})")
     if not ranked:
