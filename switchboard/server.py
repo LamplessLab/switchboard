@@ -674,20 +674,14 @@ def _http_transport(
     # legacy max_tokens field is accepted by some compatibility layers but
     # falls back to the API's 256-token default, which truncates streamed
     # completions even when the caller requested a larger budget.
-    if (
-        "inceptionlabs.ai" in url.lower()
-        and body.get("model") == "mercury-3"
-        and "max_tokens" in body
-        and "max_completion_tokens" not in body
-    ):
-        body["max_completion_tokens"] = body.pop("max_tokens")
-    # Mercury 3 rejects reasoning_effort outside {instant, low, medium, high}
-    # with HTTP 400 (validation error, no suggestion), so Hermes's max/ultra
-    # values cost a full round trip each before the fallback chain rescues the
-    # turn. Downgrade unsupported values instead of letting them 400.
-    _mercury_effort = "inceptionlabs.ai" in url.lower() and body.get("model") == "mercury-3"
-    if _mercury_effort and body.get("reasoning_effort") in ("max", "ultra"):
-        body["reasoning_effort"] = "high"
+    if "inceptionlabs.ai" in url.lower() and body.get("model") == "mercury-3":
+        # The API's implicit output limit is only 256 tokens. Set a useful
+        # default for callers that omit a limit, and honor the legacy field
+        # when they do provide one.
+        if "max_completion_tokens" not in body:
+            body["max_completion_tokens"] = body.pop("max_tokens", 4096)
+        else:
+            body.pop("max_tokens", None)
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
