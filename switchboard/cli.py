@@ -1,7 +1,7 @@
 """lampd/switchboard — switchboard control CLI.
 
 Original ``lampd`` subcommands (probe, prices, capabilities, serve) are
-preserved. ``switchboard add|remove|enable|disable|list|models`` are the
+preserved. ``switchboard add|remove|enable|disable|context|list|models`` are the
 agent-friendly config-management operations: scriptable, JSON to stdout
 (unless ``--human``), exit non-zero on error.
 """
@@ -23,6 +23,7 @@ from .capabilities import DEFAULT_PROBE as CAPABILITIES_PROBE
 from .configfile import (
     add_provider,
     remove_provider,
+    set_model_context_window,
     set_model_enabled,
 )
 from .price_source import (
@@ -130,6 +131,17 @@ def build_parser() -> argparse.ArgumentParser:
     dis.add_argument("--config", default="switchboard.yaml")
     dis.add_argument("--human", action="store_true")
     dis.set_defaults(func=_cmd_disable)
+
+    ctx = sub.add_parser(
+        "context",
+        help="declare a model's context window (tokens, or 'auto' to clear)",
+    )
+    ctx.add_argument("model", help="model name")
+    ctx.add_argument("tokens", help="positive integer, or 'auto' to drop the declaration")
+    ctx.add_argument("--provider", required=True)
+    ctx.add_argument("--config", default="switchboard.yaml")
+    ctx.add_argument("--human", action="store_true")
+    ctx.set_defaults(func=_cmd_context)
 
     return p
 
@@ -349,6 +361,35 @@ def _cmd_disable(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_context(args: argparse.Namespace) -> int:
+    raw = str(args.tokens).strip().lower().replace("_", "")
+    if raw in ("auto", "none", "null"):
+        context_window: int | None = None
+    else:
+        try:
+            context_window = int(raw)
+        except ValueError:
+            context_window = 0
+        if context_window <= 0:
+            print(
+                f"tokens must be a positive integer or 'auto', got {args.tokens!r}",
+                file=sys.stderr,
+            )
+            return 2
+    set_model_context_window(args.config, args.provider, args.model, context_window)
+    _print(
+        {
+            "ok": True,
+            "action": "context",
+            "provider": args.provider,
+            "model": args.model,
+            "context_window": context_window,
+        },
+        args.human,
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "prices" and args.dry_run and not args.source:
@@ -407,6 +448,8 @@ def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
             return _cmd_enable(args)
         if args.cmd == "disable":
             return _cmd_disable(args)
+        if args.cmd == "context":
+            return _cmd_context(args)
     except ValidationError as error:
         print(str(error), file=sys.stderr)
         return 2

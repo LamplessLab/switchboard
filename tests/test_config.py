@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from switchboard.config import load_config
+from switchboard.configfile import set_model_context_window
 from switchboard.providers import ValidationError
 
 AUTH_ENV = {"SWITCHBOARD_AUTH_TOKEN": "test-token"}
@@ -218,3 +219,23 @@ def test_non_mapping_config_rejected(tmp_path: Path) -> None:
     path.write_text(yaml.safe_dump(["not", "a", "mapping"]))
     with pytest.raises(ValidationError, match="config must be a mapping"):
         load_config(path, env=AUTH_ENV)
+
+
+def test_set_model_context_window_writes_and_clears(tmp_path: Path) -> None:
+    path = _write(tmp_path, VALID)
+    set_model_context_window(path, "local", "model-a", 131072)
+    model = yaml.safe_load(path.read_text())["providers"][0]["models"][0]
+    assert model["context_window"] == 131072
+
+    set_model_context_window(path, "local", "model-a", None)
+    model = yaml.safe_load(path.read_text())["providers"][0]["models"][0]
+    assert "context_window" not in model
+
+
+def test_set_model_context_window_rejects_bad_values(tmp_path: Path) -> None:
+    path = _write(tmp_path, VALID)
+    for bad in (0, -1, True, "128k"):
+        with pytest.raises(ValidationError, match="positive integer or null"):
+            set_model_context_window(path, "local", "model-a", bad)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="not found"):
+        set_model_context_window(path, "local", "nope", 1000)

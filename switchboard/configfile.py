@@ -111,3 +111,33 @@ def set_model_enabled(path: Path | str, provider: str, model: str, enabled: bool
     m["enabled"] = enabled
     _validate_providers(doc)
     write_doc(path, doc)
+
+
+def set_model_context_window(
+    path: Path | str, provider: str, model: str, context_window: int | None
+) -> None:
+    """Set a model's declared context window and persist the config.
+
+    ``None`` clears the declaration. Routing then treats the window as
+    unknown and never excludes the model on context (the historical
+    behaviour), while the dashboard shows the gap explicitly.
+    """
+    if context_window is not None and (
+        not isinstance(context_window, int)
+        or isinstance(context_window, bool)
+        or context_window <= 0
+    ):
+        raise ValidationError(
+            f"context_window must be a positive integer or null, got {context_window!r}"
+        )
+    doc = read_doc(path)
+    found = _find_model(doc, provider, model)
+    if found is None:
+        raise ValidationError(f"model {model!r} not found under provider {provider!r}")
+    _, m = found
+    if context_window is None:
+        m.pop("context_window", None)
+    else:
+        m["context_window"] = context_window
+    _validate_providers(doc)
+    write_doc(path, doc)

@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -357,3 +358,31 @@ def load_providers(path: Path | str) -> list[Provider]:
     except yaml.YAMLError as error:
         raise ValidationError(f"{path}: invalid YAML: {error}") from error
     return parse_providers(raw)
+
+
+def pool_context_window(providers: Sequence[Provider]) -> dict[str, Any]:
+    """The largest context window most of the pool can actually serve.
+
+    Sorts the declared windows of enabled models descending and takes the
+    value at the majority position: the biggest size at which *most*
+    models still fit. Undeclared (unknown) windows are excluded from the
+    vote rather than assumed, and ``declared``/``models`` report the
+    coverage so a thin data set is visible instead of silently inflating
+    the number. Returns ``window: None`` when nothing is declared.
+    """
+    declared = sorted(
+        (
+            model.context_window
+            for provider in providers
+            for model in provider.models
+            if model.enabled and model.context_window
+        ),
+        reverse=True,
+    )
+    total = sum(len(provider.models) for provider in providers)
+    if not declared:
+        return {"window": None, "declared": 0, "models": total}
+    # Strict majority: the size must be servable by more than half of the
+    # models that declared a window, so an even split can't inflate it.
+    majority = len(declared) // 2 + 1
+    return {"window": declared[majority - 1], "declared": len(declared), "models": total}

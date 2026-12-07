@@ -45,6 +45,7 @@ from switchboard.availability import (
 )
 from switchboard.canary import CanaryMonitor
 from switchboard.configfile import (
+    set_model_context_window,
     set_model_enabled,
 )
 from switchboard.cost import (
@@ -63,7 +64,7 @@ from switchboard.price_overrides import (
     save_overrides,
 )
 from switchboard.prices import Price
-from switchboard.providers import Provider, ValidationError
+from switchboard.providers import Provider, ValidationError, pool_context_window
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
 
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
@@ -1153,6 +1154,7 @@ class _Handler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "upstreams": upstreams,
+                    "pool_context": pool_context_window(self.config.providers),
                     "auth_mode": _auth_mode_label(self.config),
                     "spend_caps": {
                         "ceiling_usd": self.config.ceiling_usd,
@@ -1231,7 +1233,16 @@ class _Handler(BaseHTTPRequestHandler):
                             "rank": model.rank,
                         }
                     )
-            self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "object": "list",
+                    "data": data,
+                    # The largest request size most of the pool can serve;
+                    # per-model truth stays in each entry's context_window.
+                    "pool_context": pool_context_window(self.config.providers),
+                },
+            )
             self._log_request(klass="text", outcome="ok")
             return
         if path == "/dashboard":
@@ -1279,30 +1290,68 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, {"providers": data})
 
     def _handle_api_model_patch(self, provider_name: str, model_name: str) -> None:
-        """PATCH /api/providers/<p>/models/<m>: enable/disable a model.
+        """PATCH /api/providers/<p>/models/<m>: edit a model's routing fields.
 
-        Body: ``{"enabled": bool}``. Persists to the on-disk config file,
-        then reloads the live provider pool so routing reflects the change
-        without a restart.
+        Body: any of ``{"enabled": bool, "context_window": <positive int|null>}``
+        (at least one). ``context_window: null`` clears the declaration, so
+        routing treats the model as unbounded. Every field is validated before
+        anything is written, then the edit is persisted to the on-disk config
+        and the live provider pool reloads so routing reflects it without a
+        restart.
         """
         try:
             payload = _read_json_body(self)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
-        if not isinstance(payload, dict) or "enabled" not in payload:
+        editable = {"enabled", "context_window"}
+        if not isinstance(payload, dict) or not editable & set(payload):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                _json_error('body must include "enabled": true|false', "invalid_request_error"),
+                _json_error(
+                    'body must include "enabled": true|false and/or '
+                    '"context_window": <positive int|null>',
+                    "invalid_request_error",
+                ),
             )
             return
-        enabled = payload["enabled"]
-        if not isinstance(enabled, bool):
+        unknown = set(payload) - editable
+        if unknown:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                _json_error('"enabled" must be a boolean', "invalid_request_error"),
+                _json_error(
+                    f"unknown field(s) {sorted(unknown)}; editable: {sorted(editable)}",
+                    "invalid_request_error",
+                ),
             )
             return
+        enabled: bool | None = None
+        if "enabled" in payload:
+            raw_enabled = payload.get("enabled")
+            if not isinstance(raw_enabled, bool):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    _json_error('"enabled" must be a boolean', "invalid_request_error"),
+                )
+                return
+            enabled = raw_enabled
+        context_window: int | None = None
+        if "context_window" in payload:
+            raw_context = payload.get("context_window")
+            if raw_context is not None and (
+                not isinstance(raw_context, int)
+                or isinstance(raw_context, bool)
+                or raw_context <= 0
+            ):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    _json_error(
+                        '"context_window" must be a positive integer or null',
+                        "invalid_request_error",
+                    ),
+                )
+                return
+            context_window = raw_context
         if not self.config.config_path:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -1313,7 +1362,12 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            set_model_enabled(self.config.config_path, provider_name, model_name, enabled)
+            if enabled is not None:
+                set_model_enabled(self.config.config_path, provider_name, model_name, enabled)
+            if "context_window" in payload:
+                set_model_context_window(
+                    self.config.config_path, provider_name, model_name, context_window
+                )
         except ValidationError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
@@ -1323,15 +1377,12 @@ class _Handler(BaseHTTPRequestHandler):
         except ValidationError as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, _json_error(str(exc), "server_error"))
             return
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": True,
-                "provider": provider_name,
-                "model": model_name,
-                "enabled": enabled,
-            },
-        )
+        applied: dict[str, Any] = {"ok": True, "provider": provider_name, "model": model_name}
+        if "enabled" in payload:
+            applied["enabled"] = enabled
+        if "context_window" in payload:
+            applied["context_window"] = context_window
+        self._send_json(HTTPStatus.OK, applied)
 
     def _reload_providers(self) -> None:
         """Re-parse providers from the config file and swap the live pool."""
