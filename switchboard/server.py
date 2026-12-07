@@ -1517,8 +1517,8 @@ class _Handler(BaseHTTPRequestHandler):
 
             self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
 
-            # 429 rate limits, 402 billing exhaustion and 5xx open the
-            # breaker; other 4xx client errors pass through untouched —
+            # 429 rate limits, 402 billing exhaustion, missing models and
+            # 5xx open the breaker; other 4xx client errors pass through untouched —
             # EXCEPT capacity-shaped 4xx (413, or 400/429 bodies saying
             # rate-limited/overloaded/context-too-big), which should retry
             # the next ranked candidate first: a model that is too small
@@ -1527,8 +1527,13 @@ class _Handler(BaseHTTPRequestHandler):
             error_message = (
                 str(error_value.get("message", "")).lower() if isinstance(error_value, dict) else ""
             )
-            model_not_found = status == 400 and (
-                "model-not-found" in error_message or "model not found" in error_message
+            model_not_found = status == 404 or (
+                status == 400
+                and (
+                    "model-not-found" in error_message
+                    or "model not found" in error_message
+                    or "model_not_found" in error_message
+                )
             )
             capacity_4xx = status == 413 or _CAPACITY_RE.search(error_message) is not None
             failover_worthy = (
