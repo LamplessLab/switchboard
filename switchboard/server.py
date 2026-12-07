@@ -77,13 +77,15 @@ class _SSEStream:
 
     def __init__(self, response: Any):
         self.response = response
+        self.received = bytearray()
 
     def __iter__(self) -> Iterator[bytes]:
         while True:
-            read = getattr(self.response, "read1", self.response.read)
+            read = getattr(self.response, "read1", None) or self.response.read
             chunk = read(8192)
             if not chunk:
                 return
+            self.received.extend(chunk)
             yield chunk
 
     def close(self) -> None:
@@ -1605,7 +1607,30 @@ class _Handler(BaseHTTPRequestHandler):
                         now=self.config.now(),
                     )
                 if isinstance(upstream, _SSEStream):
-                    raw_stream = self._send_sse_stream(upstream)
+                    try:
+                        raw_stream = self._send_sse_stream(upstream)
+                    except Exception as exc:
+                        # Headers may already be on the wire, so the client
+                        # sees a truncated stream. Preserve the read failure
+                        # in the route log rather than letting it skip logging.
+                        error_body: object = {
+                            "type": type(exc).__name__,
+                            "message": str(exc),
+                            "response_body": bytes(upstream.received).decode("utf-8", "replace"),
+                        }
+                        self._log_request(
+                            klass=klass,
+                            outcome="error",
+                            chosen_provider=chosen_provider,
+                            chosen_model=chosen_model,
+                            spend_usd=projected,
+                            tokens_in=tokens_in,
+                            tokens_out=tokens_out,
+                            stream=True,
+                            upstream_status=int(HTTPStatus.BAD_GATEWAY),
+                            error_body=error_body,
+                        )
+                        return
                 else:
                     raw_stream = upstream
                 if isinstance(upstream, bytes):

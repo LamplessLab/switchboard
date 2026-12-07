@@ -8,6 +8,7 @@ tokens, api keys, or env var values — including for requests that fail auth.
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -235,6 +236,57 @@ def test_no_secrets_leak_into_log_lines(monkeypatch: pytest.MonkeyPatch) -> None
             assert "Bearer " not in line
             assert "sk-" not in line
         assert transport.calls, "upstream must have been called for the authorized request"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_stream_read_error_class_and_body_are_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines: list[str] = []
+    _install_logger(monkeypatch, lines)
+
+    class FailingResponse:
+        def __init__(self) -> None:
+            self.read_count = 0
+
+        def read1(self, _size: int) -> bytes:
+            self.read_count += 1
+            if self.read_count == 1:
+                return b"data: partial upstream response\n\n"
+            raise RuntimeError("upstream stream truncated")
+
+        def close(self) -> None:
+            return
+
+    class StreamTransport:
+        def __call__(
+            self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+        ) -> tuple[int, Any]:
+            return 200, server_module._SSEStream(FailingResponse())
+
+    server, base = _start_server(ENV, StreamTransport())  # type: ignore[arg-type]
+    try:
+        request = urllib.request.Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps({**_chat_body(), "stream": True}).encode(),
+            headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
+                response.read()
+        except (OSError, http.client.HTTPException):
+            # The handler already sent stream headers before the upstream
+            # failed, so urllib may observe a truncated response.
+            pass
+
+        record = _parse_lines(lines)[0]
+        assert record["outcome"] == "error"
+        assert record["stream"] is True
+        error_body = json.loads(record["error_body"])
+        assert error_body["type"] == "RuntimeError"
+        assert "upstream stream truncated" in error_body["message"]
+        assert "partial upstream response" in error_body["response_body"]
     finally:
         server.shutdown()
         server.server_close()
