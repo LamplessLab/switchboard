@@ -90,7 +90,9 @@ def remove_provider(path: Path | str, name: str) -> None:
     write_doc(path, doc)
 
 
-def _find_model(doc: dict[str, Any], provider: str, model: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+def _find_model(
+    doc: dict[str, Any], provider: str, model: str
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
     for p in _providers(doc):
         if isinstance(p, dict) and p.get("name") == provider:
             for m in p.get("models") or []:
