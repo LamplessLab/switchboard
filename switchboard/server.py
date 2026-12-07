@@ -1648,21 +1648,24 @@ class _Handler(BaseHTTPRequestHandler):
             failover_worthy = (
                 status == 429 or status == 402 or status >= 500 or model_not_found or capacity_4xx
             )
-            self.config.breaker_states[chosen_provider] = breaker_transition(
-                self.config.breaker_states.get(chosen_provider, BreakerState()),
-                now=self.config.now(),
-                success=not failover_worthy,
-                failure_threshold=self.config.breaker_failure_threshold,
-                cooldown_s=self.config.breaker_cooldown_s,
-            )
             model_key = _model_breaker_key(candidate)
-            self.config.breaker_states[model_key] = breaker_transition(
-                self.config.breaker_states.get(model_key, BreakerState()),
-                now=self.config.now(),
-                success=not failover_worthy,
-                failure_threshold=self.config.breaker_failure_threshold,
-                cooldown_s=self.config.breaker_cooldown_s,
-            )
+            # A successful HTTP status is not a successful streaming request
+            # until the response body has been consumed without error.
+            if failover_worthy or not (status < 400 and isinstance(upstream, (_SSEStream, bytes))):
+                self.config.breaker_states[chosen_provider] = breaker_transition(
+                    self.config.breaker_states.get(chosen_provider, BreakerState()),
+                    now=self.config.now(),
+                    success=not failover_worthy,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
+                self.config.breaker_states[model_key] = breaker_transition(
+                    self.config.breaker_states.get(model_key, BreakerState()),
+                    now=self.config.now(),
+                    success=not failover_worthy,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
             if model_not_found and self.config.config_path is not None:
                 try:
                     set_model_enabled(self.config.config_path, chosen_provider, chosen_model, False)
@@ -1686,21 +1689,7 @@ class _Handler(BaseHTTPRequestHandler):
             # upstream's problem (clients see truncated SSE, breakers
             # record the outcome).
             if isinstance(upstream, (_SSEStream, bytes)):
-                self.config.breaker_states[chosen_provider] = breaker_transition(
-                    self.config.breaker_states.get(chosen_provider, BreakerState()),
-                    now=self.config.now(),
-                    success=True,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
                 model_key = _model_breaker_key(candidate)
-                self.config.breaker_states[model_key] = breaker_transition(
-                    self.config.breaker_states.get(model_key, BreakerState()),
-                    now=self.config.now(),
-                    success=True,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
                 if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
                     monitor.add(
                         {
@@ -1727,6 +1716,20 @@ class _Handler(BaseHTTPRequestHandler):
                             "message": str(exc),
                             "response_body": bytes(upstream.received).decode("utf-8", "replace"),
                         }
+                        self.config.breaker_states[chosen_provider] = breaker_transition(
+                            self.config.breaker_states.get(chosen_provider, BreakerState()),
+                            now=self.config.now(),
+                            success=False,
+                            failure_threshold=self.config.breaker_failure_threshold,
+                            cooldown_s=self.config.breaker_cooldown_s,
+                        )
+                        self.config.breaker_states[model_key] = breaker_transition(
+                            self.config.breaker_states.get(model_key, BreakerState()),
+                            now=self.config.now(),
+                            success=False,
+                            failure_threshold=self.config.breaker_failure_threshold,
+                            cooldown_s=self.config.breaker_cooldown_s,
+                        )
                         self._log_request(
                             klass=klass,
                             outcome="error",
@@ -1744,6 +1747,20 @@ class _Handler(BaseHTTPRequestHandler):
                     raw_stream = upstream
                 if isinstance(upstream, bytes):
                     self._send_stream_bytes(upstream)
+                self.config.breaker_states[chosen_provider] = breaker_transition(
+                    self.config.breaker_states.get(chosen_provider, BreakerState()),
+                    now=self.config.now(),
+                    success=True,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
+                self.config.breaker_states[model_key] = breaker_transition(
+                    self.config.breaker_states.get(model_key, BreakerState()),
+                    now=self.config.now(),
+                    success=True,
+                    failure_threshold=self.config.breaker_failure_threshold,
+                    cooldown_s=self.config.breaker_cooldown_s,
+                )
                 tok_in, tok_out = _extract_sse_usage(raw_stream, tokens_in, tokens_out)
                 stream_outcome = "ok" if status < 400 else "error"
                 self._log_request(

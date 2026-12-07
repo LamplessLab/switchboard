@@ -11,6 +11,7 @@ import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,7 +24,9 @@ from switchboard.server import (
     LATENCY_WINDOW_SIZE,
     ProxyConfig,
     _filter_by_context,
+    _http_transport,
     _select_candidate,
+    _SSEStream,
     latency_percentiles,
     make_server,
 )
@@ -926,6 +929,171 @@ def test_stream_true_fails_over_before_first_byte() -> None:
             assert b"[DONE]" in resp.read()
         assert len(transport.calls) == 2
         assert transport.calls[0].body["model"] != transport.calls[1].body["model"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("read_fails", [True, False])
+def test_sse_body_result_updates_provider_and_model_breakers(read_fails: bool) -> None:
+    provider = _provider(
+        "nim",
+        "free",
+        [
+            ("flaky-model", frozenset({"text"})),
+            ("healthy-model", frozenset({"text"})),
+        ],
+    )
+    sheet = {
+        name: Price(0.1, 0.4, "published", "https://example/pricing", "2026-12-04")
+        for name in ("flaky-model", "healthy-model")
+    }
+
+    class Response:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def read1(self, _size: int) -> bytes:
+            self.reads += 1
+            if self.reads == 1:
+                return b'data: {"choices": []}\n\n'
+            if read_fails:
+                raise TimeoutError("read operation timed out")
+            return b""
+
+        def close(self) -> None:
+            pass
+
+    class StreamTransport:
+        def __init__(self) -> None:
+            self.calls: list[Call] = []
+
+        def __call__(self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float):
+            self.calls.append(Call(url, dict(headers), dict(body)))
+            if len(self.calls) == 1:
+                return 200, _SSEStream(Response())
+            return 200, _sse_body()
+
+    transport = StreamTransport()
+    server, base = _start_server(
+        providers=[provider], sheet=sheet, transport=transport, breaker_failure_threshold=2
+    )
+    server.proxy_config.breaker_states["nim/flaky-model"] = BreakerState(
+        "closed", consecutive_failures=1
+    )
+    try:
+        req = urllib.request.Request(  # noqa: S310
+            f"{base}/v1/chat/completions",
+            data=json.dumps(
+                {
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                }
+            ).encode(),
+            headers={
+                "Authorization": f"Bearer {AUTH_TOKEN}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+            resp.read()
+        states = server.proxy_config.breaker_states
+        if read_fails:
+            assert states["nim"].consecutive_failures == 1
+            assert states["nim/flaky-model"].mode == "open"
+            assert states["nim/flaky-model"].consecutive_failures == 2
+            # The next auto request must skip the failed model and use its sibling.
+            req2 = urllib.request.Request(  # noqa: S310
+                f"{base}/v1/chat/completions",
+                data=json.dumps(
+                    {
+                        "model": "auto",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": True,
+                    }
+                ).encode(),
+                headers={
+                    "Authorization": f"Bearer {AUTH_TOKEN}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req2, timeout=10) as resp:  # noqa: S310
+                resp.read()
+            assert transport.calls[-1].body["model"] == "healthy-model"
+        else:
+            assert states["nim"].consecutive_failures == 0
+            assert states["nim/flaky-model"].consecutive_failures == 0
+            assert states["nim/flaky-model"].mode == "closed"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_empty_sse_probe_502_fails_over_and_counts_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class EmptyResponse:
+        def __init__(self) -> None:
+            self.status = 200
+            self.headers = {"Content-Type": "text/event-stream"}
+
+        def read1(self, _size: int) -> bytes:
+            return b""
+
+        def close(self) -> None:
+            pass
+
+    class NonEmptyResponse:
+        def __init__(self) -> None:
+            self.status = 200
+            self.headers = {"Content-Type": "text/event-stream"}
+            self.reads = 0
+
+        def read1(self, _size: int) -> bytes:
+            self.reads += 1
+            return _sse_body() if self.reads == 1 else b""
+
+        def close(self) -> None:
+            pass
+
+    responses = [EmptyResponse(), NonEmptyResponse()]
+    monkeypatch.setattr(
+        "switchboard.server.urlrequest",
+        SimpleNamespace(urlopen=lambda *_a, **_k: responses.pop(0), Request=urllib.request.Request),
+    )
+
+    def transport(url: str, headers: dict[str, str], body: dict[str, Any], timeout: float):
+        return _http_transport(url, headers, body, timeout)
+
+    server, base = _start_server(transport=transport, breaker_failure_threshold=3)
+    try:
+        req = urllib.request.Request(  # noqa: S310
+            f"{base}/v1/chat/completions",
+            data=json.dumps(
+                {
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                }
+            ).encode(),
+            headers={
+                "Authorization": f"Bearer {AUTH_TOKEN}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+            assert b"[DONE]" in resp.read()
+        states = server.proxy_config.breaker_states
+        failed_model = next(
+            key for key, state in states.items() if "/" in key and state.consecutive_failures
+        )
+        assert states[failed_model].consecutive_failures == 1
+        assert states[failed_model.split("/", 1)[0]].consecutive_failures == 1
+        assert len(responses) == 0
     finally:
         server.shutdown()
         server.server_close()
