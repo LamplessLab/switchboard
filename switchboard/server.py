@@ -75,11 +75,17 @@ LATENCY_WINDOW_SIZE = 100
 class _SSEStream:
     """A live SSE response body, consumed incrementally by the proxy handler."""
 
-    def __init__(self, response: Any):
+    def __init__(self, response: Any, first: bytes | None = None):
         self.response = response
-        self.received = bytearray()
+        # ``first`` is a chunk already consumed by the transport's liveness
+        # probe (see _http_transport); re-emit it before the live stream.
+        self._pending = first
+        self.received = bytearray(first or b"")
 
     def __iter__(self) -> Iterator[bytes]:
+        if self._pending is not None:
+            yield self._pending
+            self._pending = None
         while True:
             read = getattr(self.response, "read1", None) or self.response.read
             chunk = read(8192)
@@ -675,6 +681,13 @@ def _http_transport(
         and "max_completion_tokens" not in body
     ):
         body["max_completion_tokens"] = body.pop("max_tokens")
+    # Mercury 3 rejects reasoning_effort outside {instant, low, medium, high}
+    # with HTTP 400 (validation error, no suggestion), so Hermes's max/ultra
+    # values cost a full round trip each before the fallback chain rescues the
+    # turn. Downgrade unsupported values instead of letting them 400.
+    _mercury_effort = "inceptionlabs.ai" in url.lower() and body.get("model") == "mercury-3"
+    if _mercury_effort and body.get("reasoning_effort") in ("max", "ultra"):
+        body["reasoning_effort"] = "high"
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
@@ -684,7 +697,23 @@ def _http_transport(
         response_headers = getattr(resp, "headers", {})
         content_type = response_headers.get("Content-Type", "")
         if body.get("stream") and "text/event-stream" in content_type.lower():
-            return resp.status, _SSEStream(resp)
+            # Read the first chunk eagerly. An upstream that answers 200 with
+            # an event-stream but sends zero bytes before closing would
+            # otherwise be relayed as a successful empty stream: the client
+            # sees "HTTP 200, 0 bytes" and raises EmptyStreamError instead of
+            # the router failing over to the next candidate. Probing here
+            # keeps the empty-stream case retryable.
+            read = getattr(resp, "read1", None) or resp.read
+            first = read(8192)
+            if not first:
+                resp.close()
+                return 502, {
+                    "error": {
+                        "message": "upstream returned an empty event stream",
+                        "type": "upstream_error",
+                    }
+                }
+            return resp.status, _SSEStream(resp, first)
         with resp:
             payload = json.loads(resp.read().decode("utf-8"))
             if not isinstance(payload, dict):
@@ -897,7 +926,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _send_sse_stream(self, stream: _SSEStream) -> bytes:
+    def _send_sse_stream(
+        self,
+        stream: _SSEStream,
+        *,
+        model_name: str | None = None,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+    ) -> bytes:
         """Send SSE chunks as read and collect them for usage accounting."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -914,7 +950,67 @@ class _Handler(BaseHTTPRequestHandler):
                 chunks.append(chunk)
         finally:
             stream.close()
-        return b"".join(chunks)
+        raw = b"".join(chunks)
+        # Terminal-frame guarantee: when an upstream delivers real content but
+        # ends without ever signaling a finish_reason or usage (and without a
+        # clean [DONE]), the client treats the clean EOF as a truncation and
+        # re-requests — a storm of expensive retries. Emit a synthetic terminal
+        # chunk so the client closes the turn normally. Only done when the
+        # stream actually produced content; a stream with no content deltas is
+        # left alone (the transport's empty-stream probe already failed that
+        # over, or the client reports an empty stream, correctly).
+        if raw and not self._stream_has_terminal(raw):
+            frame = self._synthetic_terminal_frame(model_name, tokens_in, tokens_out)
+            self.wfile.write(frame)
+            self.wfile.flush()
+            raw += frame
+        return raw
+
+    @staticmethod
+    def _stream_has_terminal(raw: bytes) -> bool:
+        """True if any `data:` payload carries a finish_reason or usage."""
+        for line in raw.split(b"\n"):
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                continue
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            choices = obj.get("choices")
+            if isinstance(choices, list) and any(
+                isinstance(c, dict) and c.get("finish_reason") for c in choices
+            ):
+                return True
+            if obj.get("usage"):
+                return True
+        return False
+
+    @staticmethod
+    def _synthetic_terminal_frame(
+        model_name: str | None,
+        tok_in: int,
+        tok_out: int,
+    ) -> bytes:
+        """A `data:` chunk marking clean completion for the client parse loop."""
+        terminal = {
+            "id": f"chatcmpl-switchboard-{int(time.time() * 1000)}",
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": model_name,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": int(tok_in),
+                "completion_tokens": int(tok_out),
+                "total_tokens": int(tok_in) + int(tok_out),
+            },
+        }
+        return b"data: " + json.dumps(terminal).encode("utf-8") + b"\n\n"
 
     def _record_latency(self, candidate: Candidate, latency_ms: float) -> None:
         key = _model_breaker_key(candidate)
@@ -1616,7 +1712,12 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                 if isinstance(upstream, _SSEStream):
                     try:
-                        raw_stream = self._send_sse_stream(upstream)
+                        raw_stream = self._send_sse_stream(
+                            upstream,
+                            model_name=model_name,
+                            tokens_in=tokens_in,
+                            tokens_out=tokens_out,
+                        )
                     except Exception as exc:
                         # Headers may already be on the wire, so the client
                         # sees a truncated stream. Preserve the read failure

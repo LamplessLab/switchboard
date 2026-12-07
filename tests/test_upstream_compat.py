@@ -152,3 +152,66 @@ def test_mercury_3_stream_uses_max_completion_tokens(monkeypatch: pytest.MonkeyP
     assert "max_tokens" not in body
     assert body["max_completion_tokens"] == 2048
     assert body["stream"] is True
+
+
+class _EmptyStreamResponse(_FakeResponse):
+    """200 with an event-stream content type but zero bytes before close."""
+
+    headers: ClassVar[dict[str, str]] = {"Content-Type": "text/event-stream"}
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def read1(self, _size: int) -> bytes:
+        return b""
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_empty_stream_becomes_502_not_200(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An upstream that answers 200/sse but sends no bytes must fail over.
+
+    Previously the transport returned a 200 with a zero-byte stream, the client
+    saw "HTTP 200, 0 bytes", raised EmptyStreamError, and the router never got a
+    chance to try the next candidate. The eager first-chunk probe turns this into
+    a retryable 502.
+    """
+    response = _EmptyStreamResponse()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+    status, payload = _http_transport(
+        "http://upstream/v1/chat/completions", {}, {"model": "m", "stream": True}, 1.0
+    )
+    assert status == 502
+    assert isinstance(payload, dict)
+    err = payload.get("error", {})
+    assert "empty" in err.get("message", "").lower()
+    assert response.closed is True
+
+
+def test_mercury_3_downgrades_max_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mercury 3 rejects reasoning_effort=max/ultra with a bare 400.
+
+    Hermes requests "max" effort; downgrading to "high" (a supported value) at
+    the single forward choke point avoids a full validation-error round trip.
+    """
+    captured = _capture(monkeypatch)
+    status, _payload = _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions",
+        {},
+        {"model": "mercury-3", "messages": [], "reasoning_effort": "max"},
+        1.0,
+    )
+    assert status == 200
+    assert captured["body"]["reasoning_effort"] == "high"
+
+
+def test_mercury_3_keeps_supported_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture(monkeypatch)
+    _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions",
+        {},
+        {"model": "mercury-3", "messages": [], "reasoning_effort": "medium"},
+        1.0,
+    )
+    assert captured["body"]["reasoning_effort"] == "medium"
