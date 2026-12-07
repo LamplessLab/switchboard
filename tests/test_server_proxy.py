@@ -575,7 +575,7 @@ def test_model_not_found_breaker_keeps_healthy_sibling_available() -> None:
     }
     transport = FakeTransport(
         [
-            (400, {"error": {"message": "model-not-found: dead-model"}}),
+            (404, {"error": {"message": "model-not-found: dead-model"}}),
             (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
         ]
     )
@@ -592,6 +592,28 @@ def test_model_not_found_breaker_keeps_healthy_sibling_available() -> None:
         states = server.proxy_config.breaker_states
         assert states["nim/dead-model"].consecutive_failures == 1
         assert states["nim"].consecutive_failures == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_401_does_not_fail_over() -> None:
+    transport = FakeTransport(
+        [
+            (401, {"error": {"message": "Invalid API key", "type": "authentication_error"}}),
+            (200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]}),
+        ]
+    )
+    server, base = _start_server(transport=transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 401
+        assert payload["error"]["message"] == "Invalid API key"
+        assert len(transport.calls) == 1
     finally:
         server.shutdown()
         server.server_close()
