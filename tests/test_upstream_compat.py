@@ -152,3 +152,39 @@ def test_mercury_3_stream_uses_max_completion_tokens(monkeypatch: pytest.MonkeyP
     assert "max_tokens" not in body
     assert body["max_completion_tokens"] == 2048
     assert body["stream"] is True
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_mercury_3_defaults_completion_limit_when_omitted(
+    monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    """Avoid InceptionLabs' 256-token implicit default on either request path."""
+    captured = _capture(monkeypatch)
+    request_body: dict[str, object] = {
+        "model": "mercury-3",
+        "messages": [{"role": "user", "content": "long context"}],
+    }
+    if stream:
+        request_body["stream"] = True
+    status, _payload = _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions", {}, request_body, 1.0
+    )
+    assert status == 200
+    body = captured["body"]
+    assert isinstance(body, dict)
+    assert "max_tokens" not in body
+    assert body["max_completion_tokens"] == 4096
+
+
+def test_mercury_3_preserves_explicit_completion_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture(monkeypatch)
+    _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions",
+        {},
+        {"model": "mercury-3", "messages": [], "max_completion_tokens": 8192, "max_tokens": 256},
+        1.0,
+    )
+    body = captured["body"]
+    assert isinstance(body, dict)
+    assert body["max_completion_tokens"] == 8192
+    assert "max_tokens" not in body
