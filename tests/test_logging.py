@@ -266,7 +266,7 @@ def test_stream_read_error_class_and_body_are_logged(monkeypatch: pytest.MonkeyP
 
     server, base = _start_server(ENV, StreamTransport())  # type: ignore[arg-type]
     try:
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310
             f"{base}/v1/chat/completions",
             data=json.dumps({**_chat_body(), "stream": True}).encode(),
             headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
