@@ -223,3 +223,31 @@ def test_mercury_3_preserves_explicit_completion_limit(monkeypatch: pytest.Monke
     assert isinstance(body, dict)
     assert body["max_completion_tokens"] == 8192
     assert "max_tokens" not in body
+
+
+def test_mercury_3_downgrades_max_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mercury 3 rejects reasoning_effort=max/ultra with a bare 400.
+
+    Hermes requests "max" effort; downgrading to "high" (a supported value) at
+    the single forward choke point avoids a full validation-error round trip.
+    """
+    captured = _capture(monkeypatch)
+    status, _payload = _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions",
+        {},
+        {"model": "mercury-3", "messages": [], "reasoning_effort": "max"},
+        1.0,
+    )
+    assert status == 200
+    assert captured["body"]["reasoning_effort"] == "high"
+
+
+def test_mercury_3_keeps_supported_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture(monkeypatch)
+    _http_transport(
+        "https://api.inceptionlabs.ai/v1/chat/completions",
+        {},
+        {"model": "mercury-3", "messages": [], "reasoning_effort": "medium"},
+        1.0,
+    )
+    assert captured["body"]["reasoning_effort"] == "medium"

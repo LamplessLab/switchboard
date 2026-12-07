@@ -682,6 +682,12 @@ def _http_transport(
             body["max_completion_tokens"] = body.pop("max_tokens", 4096)
         else:
             body.pop("max_tokens", None)
+        # Mercury 3 rejects reasoning_effort outside {instant, low, medium, high}
+        # with HTTP 400 (validation error, no suggestion), so Hermes's max/ultra
+        # values cost a full round trip each before the fallback chain rescues the
+        # turn. Downgrade unsupported values instead of letting them 400.
+        if body.get("reasoning_effort") in ("max", "ultra"):
+            body["reasoning_effort"] = "high"
     data = json.dumps(body).encode("utf-8")
     req = urlrequest.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
     try:
