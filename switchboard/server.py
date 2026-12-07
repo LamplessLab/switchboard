@@ -70,9 +70,6 @@ Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, An
 Clock = Callable[[], float]
 Rng = Any  # object with random() -> float, like random.Random
 LATENCY_WINDOW_SIZE = 100
-# NIM's first-token stalls can exceed a minute on large-context requests. Keep
-# its streaming socket deadline short enough to trigger the normal retry path.
-NVIDIA_NIM_STREAM_TIMEOUT_S = 15.0
 
 
 class _SSEStream:
@@ -1594,10 +1591,7 @@ class _Handler(BaseHTTPRequestHandler):
 
             attempt_started = time.perf_counter()
             try:
-                attempt_timeout = float(timeout)
-                if forward["stream"] and provider.name == "nvidia-nim":
-                    attempt_timeout = min(attempt_timeout, NVIDIA_NIM_STREAM_TIMEOUT_S)
-                status, upstream = self.transport(url, headers, forward, attempt_timeout)
+                status, upstream = self.transport(url, headers, forward, float(timeout))
             except Exception as exc:
                 self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
                 if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
