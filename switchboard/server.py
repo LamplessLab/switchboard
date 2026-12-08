@@ -239,6 +239,10 @@ class ProxyConfig:
     # ``None`` disables the decision model plug-in.
     decision_model: Mapping[str, object] | None = None
     decider_model: str = "perplexity/pplx-decider-v1.3:free"
+    # Whether GET /v1/models reveals the pool. When False the endpoint answers
+    # with the routing pseudo-model "auto" only, so clients cannot enumerate
+    # upstream models while the router still ignores explicit model names.
+    expose_models: bool = True
 
     def __post_init__(self) -> None:
         if self.rng is None:
@@ -1218,6 +1222,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._log_request(klass="text", outcome="denied")
             return
         if self.path.rstrip("/") == "/v1/models":
+            if not self.config.expose_models:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "object": "list",
+                        "data": [{"id": "auto", "object": "model", "owned_by": "switchboard"}],
+                    },
+                )
+                self._log_request(klass="text", outcome="ok")
+                return
             data = []
             for provider in self.config.providers:
                 for model in provider.models:

@@ -98,6 +98,7 @@ do not have its key.
 | `decision_model` | mapping | no | Optional model-assisted request classifier. See [`decision_model`](#decision_model). |
 | `decider_model` | string | no | Model slug used by the decider health probe; defaults to `perplexity/pplx-decider-v1.3:free`. |
 | `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
+| `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
 
@@ -301,6 +302,7 @@ spend_caps
 spend_caps.ceiling_usd
 spend_caps.window_s
 free_epsilon
+expose_models
 timeouts
 circuit_breaker
 decision_model

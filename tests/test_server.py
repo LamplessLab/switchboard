@@ -69,7 +69,7 @@ class FakeTransport:
         return self.responses.pop(0)
 
 
-def _start_server(env: dict[str, str] | None, transport: FakeTransport):
+def _start_server(env: dict[str, str] | None, transport: FakeTransport, **overrides):
     config = ProxyConfig(
         providers=PROVIDERS,
         sheet=SHEET,
@@ -78,6 +78,7 @@ def _start_server(env: dict[str, str] | None, transport: FakeTransport):
         now=lambda: 1000.0,
         env=env if env is not None else {"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": "sk-bravo"},
         timeout_s=10.0,
+        **overrides,
     )
     server = make_server(("127.0.0.1", 0), config, transport=transport)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -518,6 +519,19 @@ def test_models_list_reports_pool_context() -> None:
         status, payload = _request("GET", f"{base}/v1/models", auth="Bearer " + TOKEN)
         assert status == 200
         assert payload["pool_context"] == {"window": None, "declared": 0, "models": 1}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_models_list_can_hide_pool() -> None:
+    server, base = _start_server(None, FakeTransport(), expose_models=False)
+    try:
+        status, payload = _request("GET", f"{base}/v1/models", auth="Bearer " + TOKEN)
+        assert status == 200
+        assert [entry["id"] for entry in payload["data"]] == ["auto"]
+        assert "pool_context" not in payload
+        assert "cheap-model" not in json.dumps(payload)
     finally:
         server.shutdown()
         server.server_close()
