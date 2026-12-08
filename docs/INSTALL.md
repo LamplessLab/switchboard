@@ -41,3 +41,18 @@ entry with `key_env: NAME` needs `NAME` exported (e.g. `DEEPSEEK_API_KEY`).
 - `cannot read config <path>` — check the path.
 - Boot fails immediately with a validation message — fix the config or the environment.
 - `lampd: command not found` after install — re-run `pip install switchboard`.
+
+## Nightly catalog probe (macOS)
+
+On the hosted Mac, install the per-user launchd job from the Switchboard
+checkout:
+
+    bash scripts/install_catalog_probe_launchd.sh
+
+The installer writes `~/Library/LaunchAgents/com.lampless.switchboard-catalog-probe.plist`
+and a wrapper under `~/switchboard-hosted`, then reloads the job. It runs daily
+at 03:30, sources `~/switchboard-hosted/.env`, and writes the credential-free
+report to `~/switchboard-hosted/data/catalog_probe.json`. Standard output and
+errors go to `~/switchboard-hosted/catalog_probe.log`. The wrapper expects the
+checkout at `~/Documents/switchboard` and the environment at
+`~/switchboard-venv`.
