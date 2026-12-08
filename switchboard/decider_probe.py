@@ -13,9 +13,8 @@ from typing import Any
 
 import yaml
 
-from .decider import API_KEY_ENV, DEFAULT_MODEL
+from .decider import API_KEY_ENV, DECISION_QUESTIONS, DECISIONS_URL, DEFAULT_MODEL
 
-COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
 TIMEOUT_S = 20.0
 DEFAULT_CONFIG = Path(os.environ.get("SWITCHBOARD_CONFIG", "switchboard.yaml"))
 
@@ -24,7 +23,7 @@ ProbeTransport = Callable[[str, dict[str, str], dict[str, Any], float], int]
 
 def classify_status(status: int) -> str:
     """Map an HTTP response code to the stable probe result vocabulary."""
-    if 200 <= status < 300:
+    if status == 200:
         return "ok"
     return "402" if status == 402 else "other"
 
@@ -51,14 +50,18 @@ def probe(
     transport: ProbeTransport = _http_post,
     timeout: float = TIMEOUT_S,
 ) -> str:
-    """Make one real, one-token completion and return ``ok``, ``402`` or ``other``."""
+    """Make one Decisions API request and return ``ok``, ``402`` or ``other``."""
     if not api_key:
         return "other"
     try:
         status = transport(
-            COMPLETIONS_URL,
+            DECISIONS_URL,
             {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1},
+            {
+                "model": model,
+                "state": {"request_class": "text", "message_length": 4, "capabilities": []},
+                "questions": DECISION_QUESTIONS,
+            },
             timeout,
         )
     except Exception:

@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.nightly_catalog_probe import run
 from scripts.catalog_probe_launchd import LABEL, render_plist
+from scripts.nightly_catalog_probe import run
 from switchboard.catalog_probe import build_probe_plan, probe_models, quarantine_plan
 from switchboard.providers import parse_providers
 
