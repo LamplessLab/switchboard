@@ -99,6 +99,10 @@ class _SSEStream:
         self.response.close()
 
 
+class _SSEClientDisconnect(Exception):
+    """The downstream client stopped accepting relayed SSE bytes."""
+
+
 # Capacity-shaped 4xx: upstream too busy, request too large for that model.
 # These are retryable against a different ranked candidate; a genuine
 # client error (auth, bad payload) still passes through untouched.
@@ -166,6 +170,7 @@ def model_health_over_log(
             group = by_model.get(name, [])
             total = len(group)
             ok = sum(1 for record in group if record.outcome == "ok")
+            measured = sum(1 for record in group if record.outcome != "client_disconnect")
             samples = [record.latency_ms for record in group]
             percentiles = latency_percentiles(samples)
             health.append(
@@ -173,8 +178,8 @@ def model_health_over_log(
                     "model": name,
                     "provider": provider.name,
                     "requests": total,
-                    "success_rate": (ok / total) if total else 0.0,
-                    "health": _health_label(ok, total),
+                    "success_rate": (ok / measured) if measured else 0.0,
+                    "health": _health_label(ok, measured),
                     "latency_ms": percentiles,
                 }
             )
@@ -954,8 +959,11 @@ class _Handler(BaseHTTPRequestHandler):
         chunks = []
         try:
             for chunk in stream:
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    raise _SSEClientDisconnect from exc
                 chunks.append(chunk)
         finally:
             stream.close()
@@ -970,8 +978,11 @@ class _Handler(BaseHTTPRequestHandler):
         # over, or the client reports an empty stream, correctly).
         if raw and not self._stream_has_terminal(raw):
             frame = self._synthetic_terminal_frame(model_name, tokens_in, tokens_out)
-            self.wfile.write(frame)
-            self.wfile.flush()
+            try:
+                self.wfile.write(frame)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise _SSEClientDisconnect from exc
             raw += frame
         return raw
 
@@ -1777,6 +1788,18 @@ class _Handler(BaseHTTPRequestHandler):
                             tokens_out=tokens_out,
                         )
                     except Exception as exc:
+                        if isinstance(exc, _SSEClientDisconnect):
+                            self._log_request(
+                                klass=klass,
+                                outcome="client_disconnect",
+                                chosen_provider=chosen_provider,
+                                chosen_model=chosen_model,
+                                spend_usd=projected,
+                                tokens_in=tokens_in,
+                                tokens_out=tokens_out,
+                                stream=True,
+                            )
+                            return
                         # Headers may already be on the wire, so the client
                         # sees a truncated stream. Preserve the read failure
                         # in the route log rather than letting it skip logging.
