@@ -525,8 +525,12 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             epsilon=config.epsilon,
         )
         if decision.chosen is None:
-            raise LookupError("no healthy model available")
-        chosen = cast(Candidate, decision.chosen.candidate)
+            # Availability scores can temporarily have no healthy sample even
+            # though breaker filtering left routable candidates. Keep routing
+            # on the static rank order in that case.
+            chosen = ranked[0]
+        else:
+            chosen = cast(Candidate, decision.chosen.candidate)
     assert isinstance(chosen, Candidate)
     state = breaker_transition(
         config.breaker_states.get(chosen.provider, BreakerState()),

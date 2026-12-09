@@ -668,6 +668,51 @@ def test_open_model_breaker_is_skipped_while_sibling_routes() -> None:
         server.server_close()
 
 
+def test_empty_availability_decision_falls_back_to_closed_ranked_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _provider(
+        "nim", "premium", [("decision-model", frozenset({"text"})), ("backup", frozenset({"text"}))]
+    )
+    server, base = _start_server(
+        providers=[provider], sheet={}, transport=FakeTransport(
+            [(200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]})]
+        )
+    )
+    server.proxy_config.breaker_states["nim/decision-model"] = BreakerState(
+        "open", consecutive_failures=2, opened_at=server.proxy_config.now()
+    )
+    # The paid-lane availability decision has no selection; static ranking
+    # among the breaker-closed candidates must still produce a route.
+    monkeypatch.setattr("switchboard.server.choose", lambda *args, **kwargs: SimpleNamespace(chosen=None))
+    try:
+        status, payload = _request(
+            "POST", f"{base}/v1/chat/completions", {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+        )
+        assert status == 200
+        assert payload["model"] == "backup"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_all_candidates_open_still_fails_closed() -> None:
+    provider = _provider("nim", "premium", [("one", frozenset({"text"}))])
+    server, base = _start_server(providers=[provider], sheet={}, transport=FakeTransport([]))
+    server.proxy_config.breaker_states["nim"] = BreakerState(
+        "open", consecutive_failures=2, opened_at=server.proxy_config.now()
+    )
+    try:
+        status, payload = _request(
+            "POST", f"{base}/v1/chat/completions", {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+        )
+        assert status == 503
+        assert payload["error"]["type"] == "routing_error"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_auto_prefers_most_capable_free_model() -> None:
     # The free tier has two healthy candidates: Bolt (rank 10) and Lightning
     # (rank 50). The auto request must deterministically pick Lightning, not
