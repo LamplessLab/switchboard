@@ -27,7 +27,10 @@ def _providers() -> list[object]:
                     "base_url": "https://zeta.test/v1",
                     "cost_tier": "cheap",
                     "key_env": "ZETA_KEY",
-                    "models": [{"name": "z-model"}, {"name": "a-model"}],
+                    "models": [
+                        {"name": "z-model"},
+                        {"name": "a-model", "enabled": False},
+                    ],
                 },
                 {
                     "name": "alpha",
@@ -46,7 +49,6 @@ def test_build_probe_plan_is_sorted_and_includes_all_model_pairs() -> None:
     plan = build_probe_plan(_providers())  # type: ignore[arg-type]
     assert [(row["provider"], row["model"]) for row in plan] == [
         ("alpha", "m"),
-        ("zeta", "a-model"),
         ("zeta", "z-model"),
     ]
     assert plan[0]["model_key"] == "alpha/m"

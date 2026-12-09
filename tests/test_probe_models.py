@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
 import urllib.error
+
+import pytest
 
 from scripts.probe_models import ModelRef, key_from_dotenv, load_pool, ping
 
@@ -16,6 +17,7 @@ def test_load_pool_every_configured_model(tmp_path) -> None:
         "    kind: remote\n"
         "    models:\n"
         "      - name: XingChenAGI/Xing4.1-Preview\n"
+        "        enabled: false\n"
         "      - name: deepseek-ai/DeepSeek-V4.1-Flash\n"
         "  - name: nvidia-nim\n"
         "    kind: remote\n"
@@ -25,7 +27,6 @@ def test_load_pool_every_configured_model(tmp_path) -> None:
     )
     pool = load_pool(config)
     assert pool == [
-        ModelRef("siliconflow", "XingChenAGI/Xing4.1-Preview"),
         ModelRef("siliconflow", "deepseek-ai/DeepSeek-V4.1-Flash"),
         ModelRef("nvidia-nim", "mistralai/mistral-large-4-1t-a52b"),
     ]

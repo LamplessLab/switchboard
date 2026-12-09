@@ -62,6 +62,8 @@ def load_pool(config_path: Path) -> list[ModelRef]:
         name = provider.get("name")
         for entry in provider.get("models") or []:
             if isinstance(name, str) and isinstance(entry, dict):
+                if entry.get("enabled", True) is False:
+                    continue
                 model = entry.get("name")
                 if isinstance(model, str):
                     pool.append(ModelRef(provider=name, model=model))
