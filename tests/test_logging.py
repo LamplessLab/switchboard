@@ -340,6 +340,22 @@ def test_begin_request_mints_uuid4_and_latency() -> None:
     assert set(record) == RECORD_KEYS
 
 
+def test_client_disconnect_is_a_loggable_non_error_outcome() -> None:
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append)
+    logger.emit(
+        logger.begin_request(),
+        klass="text",
+        outcome="client_disconnect",
+        upstream_status=502,
+        error_body="ignored",
+    )
+    record = json.loads(lines[0])
+    assert record["outcome"] == "client_disconnect"
+    assert "upstream_status" not in record
+    assert "error_body" not in record
+
+
 def test_emit_rejects_bad_vocabulary() -> None:
     logger = RequestLogger()
     with pytest.raises(LoggingError):

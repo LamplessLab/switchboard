@@ -899,7 +899,8 @@ def build_dashboard_data(
         if requests:
             avg_latency_ms = sum(record.latency_ms for record in group) / requests
             ok_count = sum(1 for record in group if record.outcome == "ok")
-            success_rate = ok_count / requests
+            measured = sum(1 for record in group if record.outcome != "client_disconnect")
+            success_rate = ok_count / measured if measured else 0.0
         else:
             avg_latency_ms = 0.0
             success_rate = 0.0
@@ -953,8 +954,11 @@ def build_dashboard_data(
                 "avg_latency_ms": (sum(record.latency_ms for record in group) / len(group))
                 if group
                 else 0.0,
-                "success_rate": (sum(1 for record in group if record.outcome == "ok") / len(group))
-                if group
+                "success_rate": (
+                    sum(1 for record in group if record.outcome == "ok")
+                    / sum(1 for record in group if record.outcome != "client_disconnect")
+                )
+                if any(record.outcome != "client_disconnect" for record in group)
                 else 0.0,
             }
         )
@@ -968,8 +972,11 @@ def build_dashboard_data(
                 "avg_latency_ms": (sum(record.latency_ms for record in group) / len(group))
                 if group
                 else 0.0,
-                "success_rate": (sum(1 for record in group if record.outcome == "ok") / len(group))
-                if group
+                "success_rate": (
+                    sum(1 for record in group if record.outcome == "ok")
+                    / sum(1 for record in group if record.outcome != "client_disconnect")
+                )
+                if any(record.outcome != "client_disconnect" for record in group)
                 else 0.0,
             }
         )

@@ -42,7 +42,7 @@ from switchboard.providers import CAPABILITY_CLASSES
 Clock = Callable[[], float]
 
 # The only outcomes a record may carry.
-OUTCOMES = frozenset({"ok", "error", "denied"})
+OUTCOMES = frozenset({"ok", "error", "denied", "client_disconnect"})
 
 # Field names that look like auth material. Compared case- and separator-blind.
 _CREDENTIAL_TOKENS = frozenset(
