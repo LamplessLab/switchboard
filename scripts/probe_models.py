@@ -80,7 +80,7 @@ def _validated_url(base_url: str, path: str) -> str:
 def ping(
     base_url: str, key: str, ref: ModelRef, timeout: float = PING_TIMEOUT_S
 ) -> tuple[bool, float, str]:
-    """One real completion through the router. Returns (ok, latency_s, detail)."""
+    """Probe a completion, retrying once for transient breaker-open 503s."""
     body = json.dumps({**PING_BODY, "model": ref.model}).encode("utf-8")
     request = urllib.request.Request(
         _validated_url(base_url, "/v1/chat/completions"),
@@ -93,16 +93,30 @@ def ping(
         method="POST",
     )
     started = time.perf_counter()
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            response.read()
-            return True, time.perf_counter() - started, ""
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:200]
-        return False, time.perf_counter() - started, f"HTTP {exc.code}: {detail}"
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-        return False, time.perf_counter() - started, f"{type(exc).__name__}: {reason}"
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                response.read()
+                return True, time.perf_counter() - started, ""
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+            try:
+                payload = json.loads(detail)
+            except (json.JSONDecodeError, TypeError):
+                payload = None
+            breaker_503 = (
+                exc.code == 503
+                and isinstance(payload, dict)
+                and isinstance(payload.get("error"), dict)
+                and payload["error"].get("type") == "routing_error"
+            )
+            if attempt == 0 and breaker_503:
+                continue
+            return False, time.perf_counter() - started, f"HTTP {exc.code}: {detail}"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            return False, time.perf_counter() - started, f"{type(exc).__name__}: {reason}"
+    raise AssertionError("unreachable")
 
 
 def breaker_states(base_url: str, key: str, timeout: float = PING_TIMEOUT_S) -> dict[str, str]:
