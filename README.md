@@ -114,11 +114,11 @@ nothing but the standard library and `pip`.
 # 1. install (see above)
 ./install.sh
 
-# 2. export the required token and at least one upstream key
+# 2. export the required token and the key(s) of the upstreams you use
 export SWITCHBOARD_AUTH_TOKEN="choose-a-long-random-token"
-export DEEPSEEK_API_KEY="sk-..."
+export OPENAI_API_KEY="sk-..."      # or DEEPSEEK_API_KEY=... ; Ollama needs none
 
-# 3. point the sample config at your upstreams and serve it
+# 3. edit switchboard.yaml (sample providers: OpenAI, DeepSeek, Ollama) and serve it
 switchboard serve --config switchboard.yaml
 ```
 
@@ -142,7 +142,8 @@ switchboard serve --config switchboard.yaml
 ```
 
 ```
-docker run lampless/switchboard:latest serve --config switchboard.yaml
+docker build -t lampless/switchboard .
+docker run -p 8000:8000 --env-file .env -v "$PWD/switchboard.yaml:/app/switchboard.yaml" lampless/switchboard
 ```
 
 `switchboard.yaml` lists upstreams (OpenAI, DeepSeek, SiliconFlow, Ollama, vLLM,

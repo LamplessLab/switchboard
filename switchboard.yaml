@@ -1,80 +1,74 @@
+# Switchboard configuration (sample).
+#
+# Every provider speaks the OpenAI chat-completions protocol, so anything that
+# does is a first-class upstream: OpenAI, DeepSeek, SiliconFlow, Together,
+# vLLM, Ollama, LM Studio, ...
+#
+# Keys are read from the environment when a request needs them, never stored
+# here:
+#   key_env: NAME     -> read $NAME
+#   api_key: ${NAME}  -> same value, inlined
+#
+# cost_tier orders providers by price: free < cheap < mid < premium.
+# A model's `capabilities` list the request classes it can serve:
+#   text     plain text
+#   vision   text + images
+#   long     very large prompts (> 128k tokens)
+#   fast     background / low-latency work
+#   default  everything else
+# `rank` is the operator's capability score (higher wins inside a cost tier);
+# `context_window` is the model's real context size in tokens.
+
 providers:
-- name: meridian
-  kind: remote
-  base_url: https://api.inceptionlabs.ai/v1
-  cost_tier: free
-  key_env: MERIDIAN_API_KEY
-  models:
-  - name: mercury-3
-    capabilities:
-    - text
-    - default
-    context_window: 8192
-    rank: 86
-- name: nvidia-nim
-  kind: remote
-  base_url: https://integrate.api.nvidia.com/v1
-  cost_tier: free
-  key_env: NVIDIA_NIM_API_KEY
-  models:
-  - name: nvidia/nemotron-3.5-super-vl-120b-a12b
-    capabilities:
-    - text
-    - vision
-    - long
-    context_window: 128000
-    rank: 88
-  - name: nvidia/nemotron-3-ultra-550b-a55b
-    capabilities:
-    - text
-    - long
-    context_window: 128000
-    rank: 90
-  - name: poolside/laguna-xs-2.1
-    capabilities:
-    - text
-    - default
-    context_window: 32768
-    rank: 60
-    enabled: true
-  - name: nvidia/nemotron-3.5-lightning-30b-a3b
-    capabilities:
-    - text
-    - fast
-    context_window: 32768
-    rank: 50
-  - name: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
-    capabilities:
-    - text
-    - default
-    context_window: 32768
-    rank: 45
-  - name: nvidia/nemotron-3.5-bolt-e4b
-    capabilities:
-    - text
-    - default
-    context_window: 32768
-    rank: 10
-  - name: thinkingmachines/inkling-2-small
-    capabilities:
-    - text
-    - default
-    context_window: 32768
-    rank: 40
+  - name: openai
+    kind: remote
+    base_url: https://api.openai.com/v1
+    cost_tier: premium
+    key_env: OPENAI_API_KEY
+    models:
+      - name: gpt-4o-mini
+        capabilities: [text, vision, default]
+        context_window: 128000
+        rank: 80
+
+  - name: deepseek
+    kind: remote
+    base_url: https://api.deepseek.com/v1
+    cost_tier: cheap
+    key_env: DEEPSEEK_API_KEY
+    models:
+      - name: deepseek-chat
+        capabilities: [text, default]
+        context_window: 64000
+        rank: 60
+
+  - name: ollama
+    kind: local
+    base_url: http://127.0.0.1:11434/v1
+    cost_tier: free
+    api_key: ollama  # Ollama ignores the value, the client still sends one
+    models:
+      - name: qwen3:8b
+        capabilities: [text, default]
+        context_window: 32768
+        rank: 40
+
 auth:
-  mode: keys
-  keys_file: keys.json
+  mode: single  # one bearer token: SWITCHBOARD_AUTH_TOKEN
+  # mode: keys  # per-user API keys instead: switchboard keys issue <user>
+  # keys_file: keys.db
+
 spend_caps:
-  ceiling_usd: 50.0
-  window_s: 86400
+  ceiling_usd: 5.0
+  window_s: 3600
+
 circuit_breaker:
   failure_threshold: 3
   cooldown_s: 30.0
+
 timeouts:
   text: 30.0
   vision: 45.0
   long: 60.0
   fast: 15.0
   default: 30.0
-free_epsilon: 0.1
-decider_model: perplexity/pplx-decider-v1.3:free
