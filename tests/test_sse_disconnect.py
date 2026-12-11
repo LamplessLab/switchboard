@@ -5,13 +5,12 @@ import socket
 import struct
 import threading
 
+import switchboard.server as server_module
 from switchboard.availability import BreakerState
 from switchboard.logging import RequestLogger
 from switchboard.prices import Price
 from switchboard.providers import Model, Provider
 from switchboard.server import ProxyConfig, _SSEStream, make_server
-import switchboard.server as server_module
-
 
 TOKEN = "sk-disconnect-test"
 
@@ -69,7 +68,13 @@ def test_sse_client_disconnect_does_not_fail_breakers(monkeypatch) -> None:
     client = socket.create_connection(server.server_address, timeout=5)
     client.settimeout(5)
     try:
-        payload = json.dumps({"model": "cheap-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
+        payload = json.dumps(
+            {
+                "model": "cheap-model",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            }
+        ).encode()
         request = (
             b"POST /v1/chat/completions HTTP/1.1\r\n"
             + f"Host: 127.0.0.1:{server.server_address[1]}\r\n".encode()

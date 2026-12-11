@@ -675,19 +675,25 @@ def test_empty_availability_decision_falls_back_to_closed_ranked_candidate(
         "nim", "premium", [("decision-model", frozenset({"text"})), ("backup", frozenset({"text"}))]
     )
     server, base = _start_server(
-        providers=[provider], sheet={}, transport=FakeTransport(
+        providers=[provider],
+        sheet={},
+        transport=FakeTransport(
             [(200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]})]
-        )
+        ),
     )
     server.proxy_config.breaker_states["nim/decision-model"] = BreakerState(
         "open", consecutive_failures=2, opened_at=server.proxy_config.now()
     )
     # The paid-lane availability decision has no selection; static ranking
     # among the breaker-closed candidates must still produce a route.
-    monkeypatch.setattr("switchboard.server.choose", lambda *args, **kwargs: SimpleNamespace(chosen=None))
+    monkeypatch.setattr(
+        "switchboard.server.choose", lambda *args, **kwargs: SimpleNamespace(chosen=None)
+    )
     try:
         status, payload = _request(
-            "POST", f"{base}/v1/chat/completions", {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert status == 200
         assert payload["model"] == "backup"
@@ -704,7 +710,9 @@ def test_all_candidates_open_still_fails_closed() -> None:
     )
     try:
         status, payload = _request(
-            "POST", f"{base}/v1/chat/completions", {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert status == 503
         assert payload["error"]["type"] == "routing_error"
