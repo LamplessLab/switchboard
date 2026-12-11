@@ -235,10 +235,13 @@ def test_reprobe_restores_recovered_model(monkeypatch):
         else provider
         for provider in config.providers
     )
-    monkeypatch.setattr(
-        launcher,
-        "probe_models",
-        lambda _plan: [{"model_key": "openrouter/m1", "status": "ok"}],
-    )
+    probed: list[str] = []
+
+    def recover(plan):
+        probed.extend(entry["model_key"] for entry in plan)
+        return [{"model_key": "openrouter/m1", "status": "ok"}]
+
+    monkeypatch.setattr(launcher, "probe_models", recover)
     launcher._reprobe_quarantined(config)
     assert next(p for p in config.providers if p.name == "openrouter").models[0].enabled
+    assert probed == ["openrouter/m1"]

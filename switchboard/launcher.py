@@ -95,7 +95,17 @@ def _reprobe_quarantined(config: ProxyConfig) -> None:
     ]
     if not disabled:
         return
-    plan = [entry for entry in build_probe_plan(providers) if entry["model_key"] in disabled]
+    probe_providers = tuple(
+        replace(
+            provider,
+            models=tuple(
+                replace(model, enabled=True) if not model.enabled else model
+                for model in provider.models
+            ),
+        )
+        for provider in providers
+    )
+    plan = [entry for entry in build_probe_plan(probe_providers) if entry["model_key"] in disabled]
     results = probe_models(plan)
     recovered = {result["model_key"] for result in results if result.get("status") == "ok"}
     if not recovered:
