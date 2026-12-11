@@ -87,7 +87,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
                 }
             ],
             100,
-                {},
+            {},
         ),
         (
             [
@@ -113,7 +113,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
                 }
             ],
             100,
-                {},
+            {},
         ),
         (
             [
