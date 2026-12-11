@@ -22,7 +22,7 @@ First usable release.
 - `install.sh` / `uninstall.sh`: GitHub-based install into `~/.switchboard`
   with the `switchboard` command linked into `~/.local/bin`.
 - Dockerfile and docker-compose single-user deployment; `switchboard.yaml`
-  sample config.
+  sample config (generic OpenAI / DeepSeek / Ollama example).
 - Per-key auth (`users.db`), spend caps, circuit breaker, and a routing ledger
   feeding the policy.
 
@@ -40,5 +40,13 @@ First usable release.
 - `POST /v1/messages` returned `404` on the served instance even though the
   Anthropic surface existed and was tested; it is now mounted on the same port
   and shares routing, cost gate, and breaker with the OpenAI endpoint.
+- The request log record is written before the response is sent, so a client
+  that holds a reply is guaranteed a matching log line (the old order lost the
+  record if the client disconnected mid-write, and raced tests).
+- `switchboard/fx.yaml` was missing from the wheel; the package data now ships
+  every runtime YAML, guarded by a packaging test.
+- `install.sh` run from a checkout installs that checkout instead of cloning
+  the repository again; `scripts/cold_start_smoke.sh` picks a Python 3.11+
+  interpreter instead of failing on the system `python3`.
 
 [0.1.0]: https://github.com/LamplessLab/switchboard/releases/tag/v0.1.0

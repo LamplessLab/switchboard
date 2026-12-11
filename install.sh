@@ -12,6 +12,7 @@ REPO_URL="${SWITCHBOARD_REPO:-https://github.com/LamplessLab/switchboard}"
 SRC_DIR="${SWITCHBOARD_SRC:-$HOME/.switchboard}"
 VENV="$SRC_DIR/venv"
 BIN_DIR="${SWITCHBOARD_BIN:-$HOME/.local/bin}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 say() { printf '== %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -37,15 +38,21 @@ say "using $PY ($("$PY" -V 2>&1))"
 if [ -d "$SRC_DIR/.git" ]; then
   say "updating $SRC_DIR"
   git -C "$SRC_DIR" pull --ff-only
+  PACKAGE_DIR="$SRC_DIR"
+elif [ -d "$SCRIPT_DIR/.git" ]; then
+  # Running from a checkout: install that checkout instead of cloning.
+  say "installing from checkout $SCRIPT_DIR"
+  PACKAGE_DIR="$SCRIPT_DIR"
 else
   say "cloning $REPO_URL -> $SRC_DIR"
   git clone --depth 1 "$REPO_URL" "$SRC_DIR"
+  PACKAGE_DIR="$SRC_DIR"
 fi
 
 say "installing into $VENV"
 "$PY" -m venv "$VENV"
 "$VENV/bin/pip" install --quiet --upgrade pip
-"$VENV/bin/pip" install --quiet "$SRC_DIR"
+"$VENV/bin/pip" install --quiet "$PACKAGE_DIR"
 
 mkdir -p "$BIN_DIR"
 ln -sf "$VENV/bin/switchboard" "$BIN_DIR/switchboard"
