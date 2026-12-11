@@ -2,7 +2,7 @@
 
 **An adaptive LLM switchboard: capability-aware routing with live failover.**
 
-Status: **design** — no code yet. This document is the spec I'm building against.
+Status: **beta** (v0.1.0) — running as the router behind router.lampless.cn.
 
 ---
 
@@ -226,11 +226,4 @@ The switchboard's contribution is narrow and specific: **capability superset rou
 
 MIT — see [LICENSE](LICENSE).
 
-## Quick Install
 
-    git clone https://github.com/LamplessLab/switchboard && cd switchboard && ./install.sh
-    switchboard --help
-
-Copy `switchboard.yaml`, export `SWITCHBOARD_AUTH_TOKEN=<token>`, then run:
-
-    switchboard serve --config switchboard.yaml

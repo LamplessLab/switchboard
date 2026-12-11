@@ -4,7 +4,19 @@ Switchboard is a Python package that installs a `switchboard` console script.
 
 ## Install
 
-    pip install switchboard
+Recommended (from GitHub):
+
+    git clone https://github.com/LamplessLab/switchboard
+    cd switchboard
+    ./install.sh
+
+`install.sh` creates a venv under `~/.switchboard`, installs the package, and
+links `switchboard` into `~/.local/bin` (keep that on your `PATH`). Remove it
+again with `./uninstall.sh`.
+
+Or with pip:
+
+    pip install git+https://github.com/LamplessLab/switchboard
 
 To install from a source checkout:
 
@@ -40,7 +52,7 @@ entry with `key_env: NAME` needs `NAME` exported (e.g. `DEEPSEEK_API_KEY`).
 - `config references ${X} but env var 'X' is unset or empty` — export `X`.
 - `cannot read config <path>` — check the path.
 - Boot fails immediately with a validation message — fix the config or the environment.
-- `switchboard: command not found` after install — re-run `pip install switchboard`.
+- `switchboard: command not found` after install — re-run `./install.sh`, and check `~/.local/bin` is on `PATH`.
 
 ## Nightly catalog probe (macOS)
 

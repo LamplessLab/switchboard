@@ -1,6 +1,7 @@
 """switchboard control CLI.
 
-Core subcommands (probe, prices, capabilities, serve) are preserved. ``switchboard add|remove|enable|disable|context|list|models`` are the
+Core subcommands (probe, prices, capabilities, serve) are preserved.
+``switchboard add|remove|enable|disable|context|list|models`` are the
 agent-friendly config-management operations: scriptable, JSON to stdout
 (unless ``--human``), exit non-zero on error.
 """

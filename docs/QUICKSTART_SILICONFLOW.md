@@ -13,7 +13,7 @@ never put it in the YAML:
 
 ## 2. Install switchboard
 
-    pip install switchboard
+    pip install git+https://github.com/LamplessLab/switchboard
     switchboard --version
 
 ## 3. Write the config

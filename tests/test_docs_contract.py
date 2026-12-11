@@ -278,7 +278,7 @@ def test_undocumented_spend_cap_key_is_rejected(tmp_path: Path) -> None:
 def test_quickstart_exists_and_shows_the_workflow(path: Path) -> None:
     assert path.is_file(), path
     text = path.read_text()
-    assert "pip install switchboard" in text
+    assert "pip install git+https://github.com/LamplessLab/switchboard" in text
     assert "switchboard serve --config" in text
     assert "SWITCHBOARD_AUTH_TOKEN" in text
     assert "/health" in text

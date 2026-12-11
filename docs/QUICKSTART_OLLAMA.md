@@ -15,7 +15,7 @@ Ollama exposes an OpenAI-compatible API at `/v1`. Confirm the model is there:
 
 ## 2. Install switchboard
 
-    pip install switchboard
+    pip install git+https://github.com/LamplessLab/switchboard
     switchboard --version
 
 From a checkout instead:
