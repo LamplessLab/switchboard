@@ -87,7 +87,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
                 }
             ],
             100,
-            {"p/m": "transport error: timeout"},
+            {},
         ),
         (
             [
@@ -113,7 +113,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
                 }
             ],
             100,
-            {"p/m": "upstream server error: busy"},
+            {},
         ),
         (
             [
@@ -155,6 +155,7 @@ def test_quarantine_classification_cooldown_and_recovery(
     [
         ((200, ""), "ok", None),
         ((400, "not a valid model ID"), "error", "upstream_4xx"),
+        ((429, "rate limited"), "error", "upstream_transient"),
         ((503, "busy"), "error", "upstream_5xx"),
     ],
 )
