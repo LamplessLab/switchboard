@@ -20,6 +20,10 @@ Or with pip:
 
 To install from a source checkout:
 
+    ./install.sh        # installs this checkout into ~/.switchboard/venv
+
+or, for a plain pip install:
+
     pip install .
 
 ## First run
