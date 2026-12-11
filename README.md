@@ -2,6 +2,8 @@
 
 **An adaptive LLM switchboard: capability-aware routing with live failover.**
 
+[![CI](https://github.com/LamplessLab/switchboard/actions/workflows/ci.yml/badge.svg)](https://github.com/LamplessLab/switchboard/actions/workflows/ci.yml)
+
 Status: **beta** (v0.1.0) — running as the router behind router.lampless.cn.
 
 ---
@@ -221,6 +223,15 @@ clock reads beyond the injected budget, no global RNG.
 [LiteLLM](https://github.com/BerriAI/litellm) (deployment groups, cooldowns, latency routing), [OpenRouter](https://openrouter.ai) (the hosted version of the availability layer), [New API](https://github.com/Calcium-Ion/new-api) (channel priority and auto-disable), [RouteLLM](https://github.com/lm-sys/RouteLLM) (difficulty routing), [FrugalGPT](https://arxiv.org/abs/2305.05176) (cascades), [claude-code-router](https://github.com/musistudio/claude-code-router) (scenario routing for a single CLI).
 
 The switchboard's contribution is narrow and specific: **capability superset routing and availability routing as separate layers, with a logged health ledger feeding both.**
+
+## Development
+
+```
+pip install -e ".[dev]"
+./scripts/check.sh   # ruff, mypy, perf gate, full test suite
+```
+
+CI runs the same `scripts/check.sh` on every push.
 
 ## License
 
