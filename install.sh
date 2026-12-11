@@ -16,10 +16,23 @@ BIN_DIR="${SWITCHBOARD_BIN:-$HOME/.local/bin}"
 say() { printf '== %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-PY="${PYTHON:-python3}"
-command -v "$PY" >/dev/null 2>&1 || fail "python3 not found (need Python 3.11+)"
-"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
-  || fail "Python 3.11+ required, found $("$PY" -V 2>&1)"
+pick_python() {
+  if [ -n "${PYTHON:-}" ]; then
+    echo "$PYTHON"
+    return 0
+  fi
+  for cand in python3.15 python3.14 python3.13 python3.12 python3.11 python3; do
+    command -v "$cand" >/dev/null 2>&1 || continue
+    if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PY="$(pick_python)" || fail "Python 3.11+ not found; set PYTHON=/path/to/python3.11+"
+say "using $PY ($("$PY" -V 2>&1))"
 
 if [ -d "$SRC_DIR/.git" ]; then
   say "updating $SRC_DIR"
