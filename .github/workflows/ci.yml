@@ -19,3 +19,13 @@ jobs:
           pip install -e ".[dev]"
       - name: Quality gate
         run: ./scripts/check.sh
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t switchboard:ci .
+      - name: Smoke the image
+        run: |
+          docker run --rm switchboard:ci --version
