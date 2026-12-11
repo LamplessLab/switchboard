@@ -1532,8 +1532,8 @@ class _Handler(BaseHTTPRequestHandler):
             ledger=self.config.ledger,
         )
         status, payload = process_messages(config, body, transport=self.transport)
-        self._send_json(status, payload)
         self._log_request(klass="text", outcome="ok" if status < 400 else "error")
+        self._send_json(status, payload)
 
     def do_POST(self) -> None:
         self._begin_request()
@@ -1938,7 +1938,6 @@ class _Handler(BaseHTTPRequestHandler):
                 self.config.user_ledger.append({**record, "user": user})
 
             outcome = "error" if status >= 400 else "ok"
-            self._send_json(status, _normalize_upstream_response(upstream, model_name))
             # Token tally: prefer the upstream's own usage counts, fall back
             # to the pre-flight estimate when the upstream omitted usage.
             usage = upstream.get("usage") if isinstance(upstream, dict) else None
@@ -1947,6 +1946,9 @@ class _Handler(BaseHTTPRequestHandler):
                 tok_out = int(usage.get("completion_tokens", tokens_out))
             else:
                 tok_in, tok_out = tokens_in, tokens_out
+            # Log before the response goes out: a client that holds the
+            # response is then guaranteed a matching log record, even if it
+            # disconnects mid-write.
             self._log_request(
                 klass=klass,
                 outcome=outcome,
@@ -1957,6 +1959,7 @@ class _Handler(BaseHTTPRequestHandler):
                 tokens_out=tok_out,
                 stream=bool(payload.get("stream")),
             )
+            self._send_json(status, _normalize_upstream_response(upstream, model_name))
             return
 
         # Every candidate failed or was breaker-skipped.
