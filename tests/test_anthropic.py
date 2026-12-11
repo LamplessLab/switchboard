@@ -100,7 +100,9 @@ def _request(
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode())
+        body = json.loads(exc.read().decode())
+        exc.close()
+        return exc.code, body
 
 
 # ---------------------------------------------------------------------------

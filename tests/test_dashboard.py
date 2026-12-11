@@ -388,6 +388,7 @@ def _get(url: str, auth: str | None = None) -> tuple[int, dict[str, str], str]:
     except urllib.error.HTTPError as exc:
         body = exc.read().decode()
         headers = {k.lower(): v for k, v in exc.headers.items()}
+        exc.close()
         return exc.code, headers, body
 
 

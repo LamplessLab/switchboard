@@ -6,6 +6,7 @@ Table-driven, deterministic, no network. Every case is an in-memory store
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,20 @@ from switchboard.providers import ValidationError
 # --------------------------------------------------------------------------
 
 
+_OPEN_STORES: list[KeyStore] = []
+
+
 def _store() -> KeyStore:
-    return KeyStore(":memory:", clock=lambda: 1000.0)
+    store = KeyStore(":memory:", clock=lambda: 1000.0)
+    _OPEN_STORES.append(store)
+    return store
+
+
+@pytest.fixture(autouse=True)
+def _close_stores() -> Iterator[None]:
+    yield
+    while _OPEN_STORES:
+        _OPEN_STORES.pop().close()
 
 
 def test_issue_returns_plaintext_once_and_stores_only_hash() -> None:
@@ -437,7 +450,9 @@ def _get(url: str, auth: str | None) -> tuple[int, dict]:
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode())
+        body = json.loads(exc.read().decode())
+        exc.close()
+        return exc.code, body
 
 
 def test_keys_mode_unknown_key_is_401_before_upstream(tmp_path: Path) -> None:
@@ -452,6 +467,7 @@ def test_keys_mode_unknown_key_is_401_before_upstream(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_keys_mode_valid_key_is_200(tmp_path: Path) -> None:
@@ -467,6 +483,7 @@ def test_keys_mode_valid_key_is_200(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_keys_mode_revoked_key_is_401(tmp_path: Path) -> None:
@@ -482,6 +499,7 @@ def test_keys_mode_revoked_key_is_401(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_keys_mode_missing_header_is_401(tmp_path: Path) -> None:
@@ -496,6 +514,7 @@ def test_keys_mode_missing_header_is_401(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_keys_mode_no_secret_leakage_in_error_body(tmp_path: Path) -> None:
@@ -516,6 +535,7 @@ def test_keys_mode_no_secret_leakage_in_error_body(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_keys_mode_health_is_public_and_labelled(tmp_path: Path) -> None:
@@ -529,3 +549,4 @@ def test_keys_mode_health_is_public_and_labelled(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()

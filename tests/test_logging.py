@@ -142,7 +142,10 @@ def _request(
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             return resp.status, dict(resp.headers.items()), json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers.items()), json.loads(e.read().decode())
+        body = json.loads(e.read().decode())
+        headers = dict(e.headers.items())
+        e.close()
+        return e.code, headers, body
 
 
 def _chat_body() -> dict[str, Any]:

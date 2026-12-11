@@ -15,6 +15,7 @@ Deterministic, no live network: the upstream HTTP call is injected.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import urllib.error
 import urllib.request
@@ -102,7 +103,9 @@ def _request(
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read().decode())
+        body = json.loads(e.read().decode())
+        e.close()
+        return e.code, body
 
 
 def _assert_unauthorized(payload: dict[str, Any]) -> None:
@@ -420,6 +423,11 @@ def test_price_override_accepts_admin_token_in_keys_mode(
     finally:
         server.shutdown()
         server.server_close()
+    # the lazily-opened store is released by server_close(), exactly once
+    assert server.opened_key_store is None
+    assert config.key_store is not None
+    with pytest.raises(sqlite3.ProgrammingError):
+        config.key_store.count()
 
 
 def _start_managed_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

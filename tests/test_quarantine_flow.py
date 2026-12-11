@@ -50,7 +50,9 @@ def _request(
         with urllib.request.urlopen(req, timeout=5) as response:  # noqa: S310
             return response.status, json.loads(response.read().decode())
     except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read().decode())
+        body = json.loads(error.read().decode())
+        error.close()
+        return error.code, body
 
 
 def _serve(config: ProxyConfig, transport: FakeTransport) -> tuple[Any, str]:

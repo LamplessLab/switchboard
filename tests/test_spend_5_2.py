@@ -230,7 +230,10 @@ def _post(url: str, token: str, body: dict[str, Any]) -> tuple[int, dict[str, An
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read().decode()), resp.headers.get("Retry-After")
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode()), exc.headers.get("Retry-After")
+        body = json.loads(exc.read().decode())
+        retry_after = exc.headers.get("Retry-After")
+        exc.close()
+        return exc.code, body, retry_after
 
 
 def _chat(text: str = "hello", model: str = CHEAP) -> dict[str, Any]:
@@ -263,6 +266,7 @@ def test_per_user_ceiling_rejects_with_429_and_retry_before_upstream() -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_per_user_ceiling_isolated_between_users() -> None:
@@ -294,6 +298,7 @@ def test_per_user_ceiling_isolated_between_users() -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_per_user_under_ceiling_forwards_and_records() -> None:
@@ -320,6 +325,7 @@ def test_per_user_under_ceiling_forwards_and_records() -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_per_user_window_rolls_and_allows_again() -> None:
@@ -358,6 +364,7 @@ def test_per_user_window_rolls_and_allows_again() -> None:
     finally:
         server.shutdown()
         server.server_close()
+        store.close()
 
 
 def test_single_mode_ignores_per_user_fields() -> None:

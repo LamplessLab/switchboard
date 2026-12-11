@@ -1101,6 +1101,9 @@ class _Handler(BaseHTTPRequestHandler):
         except AuthKeyError:
             return None
         config.key_store = store
+        server = self.server
+        if isinstance(server, ProxyServer):
+            server.opened_key_store = store
         return store
 
     def _authorized(self, presented: str | None = None) -> bool:
@@ -1992,6 +1995,17 @@ class ProxyServer(ThreadingHTTPServer):
         super().__init__(server_address, _Handler)
         self.proxy_config = config
         self.transport = transport
+        # The key store this server opened itself (never an injected one), so
+        # server_close() can release exactly what it owns.
+        self.opened_key_store: KeyStore | None = None
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            if self.opened_key_store is not None:
+                self.opened_key_store.close()
+                self.opened_key_store = None
 
 
 def make_server(
