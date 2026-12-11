@@ -57,12 +57,9 @@ def quarantine_plan(
         reason = result.get("reason")
         if kind == "upstream_4xx":
             label = "upstream client error"
-        elif kind == "upstream_5xx":
-            label = "upstream server error"
-        elif kind == "transport":
-            label = "transport error"
         else:
-            label = "probe error"
+            # Rate limits, server errors, and transport failures are transient.
+            continue
         recommendations[key] = f"{label}: {reason}" if isinstance(reason, str) and reason else label
     return dict(sorted(recommendations.items()))
 
@@ -106,7 +103,12 @@ def probe_models(
                 result: ProbeResult = {"status": "ok", "reason": ""}
                 error_class = ""
             else:
-                error_class = "upstream_4xx" if 400 <= status < 500 else "upstream_5xx"
+                if status == 429:
+                    error_class = "upstream_transient"
+                elif 400 <= status < 500:
+                    error_class = "upstream_4xx"
+                else:
+                    error_class = "upstream_5xx"
                 reason = raw_reason[:500]
                 if key:
                     reason = reason.replace(key, "[REDACTED]")

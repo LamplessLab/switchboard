@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,12 +13,18 @@ from switchboard.catalog_probe import build_probe_plan, probe_models, quarantine
 from switchboard.config import load_config
 from switchboard.server import ProxyConfig, ProxyServer, make_server
 
+logger = logging.getLogger(__name__)
+_REPROBE_INTERVAL_S = max(
+    30.0,
+    float(os.environ.get("SWITCHBOARD_CATALOG_REPROBE_INTERVAL_S", "300")),
+)
+
 
 def serve(config_path: Path | str, *, host: str = "127.0.0.1", port: int = 8000) -> None:
     """Open the proxy listener immediately and probe the catalog in background."""
     config = load_config(config_path)
     server = make_server((host, port), config)
-    probe_thread = threading.Thread(target=_probe_and_quarantine, args=(config,), daemon=True)
+    probe_thread = threading.Thread(target=_catalog_probe_loop, args=(config,), daemon=True)
     probe_thread.start()
     try:
         server.serve_forever()
@@ -60,6 +69,49 @@ def _probe_and_quarantine(config: ProxyConfig) -> None:
             for provider in providers_before_probe
         )
     _write_catalog_report(results, Path("data/catalog_probe.json"))
+
+
+def _catalog_probe_loop(config: ProxyConfig) -> None:
+    _probe_and_quarantine(config)
+    while True:
+        time.sleep(_REPROBE_INTERVAL_S)
+        try:
+            _reprobe_quarantined(config)
+        except Exception:
+            # A failed recovery pass must not affect serving or stop future passes.
+            logger.exception("Catalog recovery probe failed")
+            continue
+
+
+def _reprobe_quarantined(config: ProxyConfig) -> None:
+    """Recheck disabled models and restore those that have recovered."""
+    providers = config.providers
+    disabled = [
+        model_key
+        for provider in providers
+        for model in provider.models
+        if not model.enabled
+        for model_key in [f"{provider.name}/{model.name}"]
+    ]
+    if not disabled:
+        return
+    plan = [entry for entry in build_probe_plan(providers) if entry["model_key"] in disabled]
+    results = probe_models(plan)
+    recovered = {result["model_key"] for result in results if result.get("status") == "ok"}
+    if not recovered:
+        return
+    config.providers = tuple(
+        replace(
+            provider,
+            models=tuple(
+                replace(model, enabled=True)
+                if f"{provider.name}/{model.name}" in recovered
+                else model
+                for model in provider.models
+            ),
+        )
+        for provider in providers
+    )
 
 
 def _write_catalog_report(results: list[dict[str, object]], path: Path) -> None:

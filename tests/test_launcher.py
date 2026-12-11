@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -202,3 +203,42 @@ def test_all_models_quarantine_leaves_pool_untouched(monkeypatch):
     # Fail-open: a total probe failure does not blackhole routing.
     assert [m.name for m in config.providers[0].models] == ["m1"]
     assert config.providers[0].models[0].enabled is True
+
+
+def test_rate_limit_does_not_disable_model(monkeypatch):
+    monkeypatch.setattr(
+        launcher,
+        "probe_models",
+        lambda plan: [
+            {
+                "provider": "openrouter",
+                "model": "m1",
+                "model_key": "openrouter/m1",
+                "status": "error",
+                "error_class": "upstream_5xx",
+                "reason": "429 rate limit",
+                "checked_at": time.time(),
+            }
+        ],
+    )
+    monkeypatch.setattr(launcher, "_write_catalog_report", lambda *_a: None)
+    config = _probe_config({"openrouter": ["m1"], "local": ["m2"]})
+    launcher._probe_and_quarantine(config)
+    assert next(p for p in config.providers if p.name == "openrouter").models[0].enabled
+
+
+def test_reprobe_restores_recovered_model(monkeypatch):
+    config = _probe_config({"openrouter": ["m1"], "local": ["m2"]})
+    config.providers = tuple(
+        replace(provider, models=tuple(replace(model, enabled=False) for model in provider.models))
+        if provider.name == "openrouter"
+        else provider
+        for provider in config.providers
+    )
+    monkeypatch.setattr(
+        launcher,
+        "probe_models",
+        lambda _plan: [{"model_key": "openrouter/m1", "status": "ok"}],
+    )
+    launcher._reprobe_quarantined(config)
+    assert next(p for p in config.providers if p.name == "openrouter").models[0].enabled

@@ -65,7 +65,7 @@ def test_build_probe_plan_is_sorted_and_includes_all_model_pairs() -> None:
                 }
             ],
             100,
-            {"p/m": "transport error: timeout"},
+                {},
         ),
         (
             [
@@ -91,7 +91,7 @@ def test_build_probe_plan_is_sorted_and_includes_all_model_pairs() -> None:
                 }
             ],
             100,
-            {"p/m": "upstream server error: busy"},
+                {},
         ),
         (
             [
@@ -133,6 +133,7 @@ def test_quarantine_classification_cooldown_and_recovery(
     [
         ((200, ""), "ok", None),
         ((400, "not a valid model ID"), "error", "upstream_4xx"),
+        ((429, "rate limited"), "error", "upstream_transient"),
         ((503, "busy"), "error", "upstream_5xx"),
     ],
 )
