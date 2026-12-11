@@ -424,6 +424,133 @@ def _http_transport(
         return 502, {"error": {"message": str(exc)[:500]}}
 
 
+def process_messages(
+    config: AnthropicConfig,
+    body: Mapping[str, Any],
+    *,
+    transport: Transport,
+) -> tuple[int, dict[str, Any]]:
+    """Route one Messages request; returns ``(http_status, response_payload)``.
+
+    The whole Messages pipeline behind the HTTP shell: translate, select,
+    cost-gate, forward, account, translate back. The payload is always
+    Anthropic-shaped JSON, so the standalone Messages server and the combined
+    proxy serve it from one code path.
+    """
+    if not isinstance(body, Mapping):
+        return (
+            HTTPStatus.BAD_REQUEST,
+            translate_error("request body must be a JSON object", "invalid_request_error", 400),
+        )
+    try:
+        payload = translate_request(body)
+    except ValueError as exc:
+        return (
+            HTTPStatus.BAD_REQUEST,
+            translate_error(str(exc), "invalid_request_error", HTTPStatus.BAD_REQUEST),
+        )
+
+    timeout = config.timeout_s
+
+    try:
+        candidate = _select_candidate(config, payload)
+    except RoutingError as exc:
+        return (
+            HTTPStatus.BAD_REQUEST,
+            translate_error(str(exc), "routing_error", HTTPStatus.BAD_REQUEST),
+        )
+    except LookupError as exc:
+        return (
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            translate_error(str(exc), "routing_error", HTTPStatus.SERVICE_UNAVAILABLE),
+        )
+    except ValueError as exc:
+        return (
+            HTTPStatus.BAD_REQUEST,
+            translate_error(str(exc), "invalid_request_error", HTTPStatus.BAD_REQUEST),
+        )
+
+    model_name = candidate.model.name
+    chosen_provider = candidate.provider
+    try:
+        tokens_in, tokens_out, _projected = _check_cost_gate(config, payload, model_name)
+    except PermissionError as exc:
+        return (
+            HTTPStatus.TOO_MANY_REQUESTS,
+            translate_error(str(exc), "rate_limit_error", HTTPStatus.TOO_MANY_REQUESTS),
+        )
+    except ValueError as exc:
+        return (
+            HTTPStatus.BAD_REQUEST,
+            translate_error(str(exc), "invalid_request_error", HTTPStatus.BAD_REQUEST),
+        )
+
+    provider = _provider_by_name(config.providers, chosen_provider)
+    key = provider.resolve_key(dict(config.env))
+    url = provider.base_url.rstrip("/") + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    forward = dict(payload)
+    forward["model"] = model_name
+    forward["stream"] = False
+
+    try:
+        status, upstream = transport(url, headers, forward, float(timeout))
+    except Exception as exc:  # transport failures are fail-closed
+        for breaker_key in (chosen_provider, _model_breaker_key(candidate)):
+            config.breaker_states[breaker_key] = breaker_transition(
+                config.breaker_states.get(breaker_key, BreakerState()),
+                now=config.now(),
+                success=False,
+                failure_threshold=config.breaker_failure_threshold,
+                cooldown_s=config.breaker_cooldown_s,
+            )
+        return (
+            HTTPStatus.BAD_GATEWAY,
+            translate_error(
+                f"upstream request failed: {type(exc).__name__}",
+                "api_error",
+                HTTPStatus.BAD_GATEWAY,
+            ),
+        )
+
+    for breaker_key in (chosen_provider, _model_breaker_key(candidate)):
+        config.breaker_states[breaker_key] = breaker_transition(
+            config.breaker_states.get(breaker_key, BreakerState()),
+            now=config.now(),
+            success=status < 500,
+            failure_threshold=config.breaker_failure_threshold,
+            cooldown_s=config.breaker_cooldown_s,
+        )
+
+    record = {
+        "model": model_name,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "ts": config.now(),
+    }
+    config.ledger.append(record)
+
+    if not isinstance(upstream, dict):
+        return (
+            HTTPStatus.BAD_GATEWAY,
+            translate_error(
+                "upstream returned non-object JSON", "api_error", HTTPStatus.BAD_GATEWAY
+            ),
+        )
+
+    if status >= 400:
+        message = "upstream error"
+        err = upstream.get("error")
+        if isinstance(err, Mapping) and isinstance(err.get("message"), str):
+            message = str(err["message"])
+        return status, translate_error(message, "api_error", status)
+
+    return HTTPStatus.OK, translate_response(upstream, model_name)
+
+
 # ---------------------------------------------------------------------------
 # HTTP handler
 # ---------------------------------------------------------------------------
@@ -503,102 +630,8 @@ class _AnthropicHandler(BaseHTTPRequestHandler):
             )
             return
 
-        try:
-            payload = translate_request(body)
-        except ValueError as exc:
-            self._send_error(HTTPStatus.BAD_REQUEST, str(exc), "invalid_request_error")
-            return
-
-        klass = payload.get("x_switchboard_class", "text")
-        assert isinstance(klass, str)
-        timeout = self.config.timeout_s
-
-        try:
-            candidate = _select_candidate(self.config, payload)
-        except RoutingError as exc:
-            self._send_error(HTTPStatus.BAD_REQUEST, str(exc), "routing_error")
-            return
-        except LookupError as exc:
-            self._send_error(HTTPStatus.SERVICE_UNAVAILABLE, str(exc), "routing_error")
-            return
-        except ValueError as exc:
-            self._send_error(HTTPStatus.BAD_REQUEST, str(exc), "invalid_request_error")
-            return
-
-        model_name = candidate.model.name
-        chosen_provider = candidate.provider
-        try:
-            tokens_in, tokens_out, _projected = _check_cost_gate(self.config, payload, model_name)
-        except PermissionError as exc:
-            self._send_error(HTTPStatus.TOO_MANY_REQUESTS, str(exc), "rate_limit_error")
-            return
-        except ValueError as exc:
-            self._send_error(HTTPStatus.BAD_REQUEST, str(exc), "invalid_request_error")
-            return
-
-        provider = _provider_by_name(self.config.providers, chosen_provider)
-        key = provider.resolve_key(dict(self.config.env))
-        url = provider.base_url.rstrip("/") + "/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-
-        forward = dict(payload)
-        forward["model"] = model_name
-        forward["stream"] = False
-
-        try:
-            status, upstream = self.transport(url, headers, forward, float(timeout))
-        except Exception as exc:  # transport failures are fail-closed
-            for key in (chosen_provider, _model_breaker_key(candidate)):
-                self.config.breaker_states[key] = breaker_transition(
-                    self.config.breaker_states.get(key, BreakerState()),
-                    now=self.config.now(),
-                    success=False,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
-            self._send_error(
-                HTTPStatus.BAD_GATEWAY,
-                f"upstream request failed: {type(exc).__name__}",
-                "api_error",
-            )
-            return
-
-        for key in (chosen_provider, _model_breaker_key(candidate)):
-            self.config.breaker_states[key] = breaker_transition(
-                self.config.breaker_states.get(key, BreakerState()),
-                now=self.config.now(),
-                success=status < 500,
-                failure_threshold=self.config.breaker_failure_threshold,
-                cooldown_s=self.config.breaker_cooldown_s,
-            )
-
-        record = {
-            "model": model_name,
-            "tokens_in": tokens_in,
-            "tokens_out": tokens_out,
-            "ts": self.config.now(),
-        }
-        self.config.ledger.append(record)
-
-        if not isinstance(upstream, dict):
-            self._send_error(
-                HTTPStatus.BAD_GATEWAY,
-                "upstream returned non-object JSON",
-                "api_error",
-            )
-            return
-
-        if status >= 400:
-            message = "upstream error"
-            err = upstream.get("error")
-            if isinstance(err, Mapping) and isinstance(err.get("message"), str):
-                message = str(err["message"])
-            self._send_error(status, message, "api_error")
-            return
-
-        self._send_json(HTTPStatus.OK, translate_response(upstream, model_name))
+        status, payload = process_messages(self.config, body, transport=self.transport)
+        self._send_json(status, payload)
 
 
 class AnthropicProxyServer(ThreadingHTTPServer):

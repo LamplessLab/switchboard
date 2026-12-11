@@ -22,6 +22,7 @@ from .capabilities import DEFAULT_OUT as CAPABILITIES_OUT
 from .capabilities import DEFAULT_PROBE as CAPABILITIES_PROBE
 from .configfile import (
     add_provider,
+    remove_model,
     remove_provider,
     set_model_context_window,
     set_model_enabled,
@@ -114,8 +115,9 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--human", action="store_true")
     add.set_defaults(func=_cmd_add)
 
-    rm = sub.add_parser("remove", help="remove a provider from the config")
+    rm = sub.add_parser("remove", help="remove a provider (or one model) from the config")
     rm.add_argument("name", help="provider name")
+    rm.add_argument("--model", help="remove only this model, not the whole provider")
     rm.add_argument("--config", default="switchboard.yaml")
     rm.add_argument("--human", action="store_true")
     rm.set_defaults(func=_cmd_remove)
@@ -340,6 +342,13 @@ def _cmd_add(args: argparse.Namespace) -> int:
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
+    if args.model:
+        remove_model(args.config, args.name, args.model)
+        _print(
+            {"ok": True, "action": "remove-model", "provider": args.name, "model": args.model},
+            args.human,
+        )
+        return 0
     remove_provider(args.config, args.name)
     _print({"ok": True, "action": "remove", "provider": args.name}, args.human)
     return 0

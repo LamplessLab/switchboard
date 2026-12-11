@@ -28,6 +28,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
+from switchboard.anthropic import AnthropicConfig, process_messages
 from switchboard.auth import (
     AUTH_MODE_KEYS,
     AUTH_MODE_SINGLE,
@@ -1505,6 +1506,32 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
         self._log_request(klass="text", outcome="error")
 
+    def _handle_messages(self) -> None:
+        """Anthropic Messages surface, served on the same port as the OpenAI one."""
+        try:
+            body = _read_json_body(self)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(klass="text", outcome="error")
+            return
+        config = AnthropicConfig(
+            providers=self.config.providers,
+            sheet=self.config.sheet,
+            ceiling_usd=self.config.ceiling_usd,
+            window_s=self.config.window_s,
+            now=self.config.now,
+            rng=self.config.rng,
+            env=self.config.env,
+            timeout_s=self.config.timeout_budgets.get("text", self.config.timeout_s),
+            breaker_failure_threshold=self.config.breaker_failure_threshold,
+            breaker_cooldown_s=self.config.breaker_cooldown_s,
+            breaker_states=self.config.breaker_states,
+            ledger=self.config.ledger,
+        )
+        status, payload = process_messages(config, body, transport=self.transport)
+        self._send_json(status, payload)
+        self._log_request(klass="text", outcome="ok" if status < 400 else "error")
+
     def do_POST(self) -> None:
         self._begin_request()
         if self.path.split("?", 1)[0].rstrip("/") == "/dashboard/prices":
@@ -1512,6 +1539,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not self._authorized():
             self._log_request(klass="text", outcome="denied")
+            return
+        if self.path.split("?", 1)[0].rstrip("/") == "/v1/messages":
+            self._handle_messages()
             return
         if self.path.rstrip("/") != "/v1/chat/completions":
             self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
@@ -1521,6 +1551,15 @@ class _Handler(BaseHTTPRequestHandler):
             payload = _read_json_body(self)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
+            self._log_request(klass="text", outcome="error")
+            return
+
+        messages = payload.get("messages")
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error("messages must be a list of objects", "invalid_request_error"),
+            )
             self._log_request(klass="text", outcome="error")
             return
 

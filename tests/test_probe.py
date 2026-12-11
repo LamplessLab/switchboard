@@ -75,3 +75,33 @@ def test_run_probe_real(tmp_path):
         for r in raw
         for v in r.values()
     )
+
+
+def test_load_providers_accepts_switchboard_list_form():
+    specs = load_providers(
+        {
+            "providers": [
+                {
+                    "name": "p1",
+                    "base_url": "https://one/v1",
+                    "key_env": "P1_KEY",
+                    "models": [
+                        {"name": "m-fast", "capabilities": ["text", "fast"]},
+                        {"name": "m-default", "capabilities": ["text", "default"]},
+                        {"name": "m-off", "capabilities": ["text"], "enabled": False},
+                    ],
+                },
+                {"name": "broken"},
+                "not-a-dict",
+            ]
+        }
+    )
+    assert [s.name for s in specs] == ["p1"]
+    assert specs[0].api == "https://one/v1"
+    assert specs[0].default_model == "m-default"
+    assert specs[0].models == ("m-fast", "m-default")  # disabled model skipped
+
+
+def test_resolve_key_falls_back_to_literal_when_env_missing():
+    spec = ProviderSpec("p", "https://x/v1", "m", (), key_env="MISSING", api_key="cfg-key")
+    assert resolve_key(spec, {}) == "cfg-key"

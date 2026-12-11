@@ -535,3 +535,75 @@ def test_models_list_can_hide_pool() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_chat_completions_rejects_non_list_messages() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"messages": "nope"},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 400
+        assert payload["error"]["type"] == "invalid_request_error"
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_messages_surface_requires_auth() -> None:
+    transport = FakeTransport()
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/messages",
+            {"model": "auto", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert status == 401
+        _assert_unauthorized(payload)
+        assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_messages_surface_served_on_main_server() -> None:
+    transport = FakeTransport(
+        [
+            (
+                200,
+                {
+                    "id": "chatcmpl-9",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "hello from upstream"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+                },
+            )
+        ]
+    )
+    server, base = _start_server(None, transport)
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/messages",
+            {"model": "auto", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200
+        assert payload["type"] == "message"
+        assert payload["content"] == [{"type": "text", "text": "hello from upstream"}]
+        assert payload["usage"]["input_tokens"] == 3
+        assert len(transport.calls) == 1
+    finally:
+        server.shutdown()
+        server.server_close()

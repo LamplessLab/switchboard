@@ -23,6 +23,7 @@ from typing import Any
 import yaml
 
 from .prices import attach_prices
+from .providers import substitute_env
 
 DEFAULT_CONFIG = Path.home() / ".hermes" / "config.yaml"
 DEFAULT_OUT = Path("data/probe.json")
@@ -44,14 +45,36 @@ class ProviderSpec:
 
 
 def load_providers(cfg: dict[str, Any]) -> list[ProviderSpec]:
-    """Enumerate `providers` from the config dict; skip malformed entries."""
+    """Enumerate `providers` from the config dict; skip malformed entries.
+
+    Accepts both config shapes: switchboard's list form (`base_url`, models as
+    objects with `capabilities`) and the legacy mapping form (`api`,
+    `default_model`, models as plain strings).
+    """
     specs: list[ProviderSpec] = []
-    for name, raw in (cfg.get("providers") or {}).items():
+    raw_providers = cfg.get("providers") or []
+    if isinstance(raw_providers, dict):
+        entries: list[tuple[Any, Any]] = list(raw_providers.items())
+    elif isinstance(raw_providers, list):
+        entries = [(p.get("name"), p) for p in raw_providers if isinstance(p, dict)]
+    else:
+        entries = []
+    for name, raw in entries:
         if not isinstance(raw, dict):
             continue
-        api = str(raw.get("api") or "").rstrip("/")
+        api = str(raw.get("base_url") or raw.get("api") or "").rstrip("/")
+        model_names: list[str] = []
+        for m in raw.get("models") or []:
+            if isinstance(m, dict):
+                if m.get("enabled") is False:
+                    continue
+                if isinstance(m.get("name"), str):
+                    model_names.append(m["name"])
+            else:
+                model_names.append(str(m))
         default_model = str(raw.get("default_model") or "")
-        models = tuple(str(m) for m in raw.get("models") or [])
+        if not default_model:
+            default_model = _pick_default_model(raw.get("models") or [], model_names)
         key_env = raw.get("key_env")
         api_key = raw.get("api_key")
         if not api or not default_model:
@@ -61,7 +84,7 @@ def load_providers(cfg: dict[str, Any]) -> list[ProviderSpec]:
                 str(name),
                 api,
                 default_model,
-                models,
+                tuple(model_names),
                 key_env=key_env if isinstance(key_env, str) else None,
                 api_key=api_key if isinstance(api_key, str) and api_key else None,
             )
@@ -69,10 +92,23 @@ def load_providers(cfg: dict[str, Any]) -> list[ProviderSpec]:
     return specs
 
 
+def _pick_default_model(raw_models: list[Any], model_names: list[str]) -> str:
+    """First enabled model declaring the `default` capability, else the first model."""
+    for m in raw_models:
+        if not isinstance(m, dict) or m.get("enabled") is False:
+            continue
+        name = m.get("name")
+        if "default" in (m.get("capabilities") or []) and isinstance(name, str):
+            return name
+    return model_names[0] if model_names else ""
+
+
 def resolve_key(spec: ProviderSpec, env: dict[str, str]) -> str | None:
     """Key from config's `key_env` (env var) first, else its own `api_key`."""
     if spec.key_env:
-        return env.get(spec.key_env) or env.get(f"{spec.key_env}_API_KEY")
+        key = env.get(spec.key_env) or env.get(f"{spec.key_env}_API_KEY")
+        if key:
+            return key
     return spec.api_key
 
 
@@ -129,9 +165,13 @@ def run_probe(
     env: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Probe up to `limit` providers concurrently and write the JSON record."""
-    cfg = yaml.safe_load(config_path.read_text())
-    specs = load_providers(cfg)[:limit]
+    raw_cfg = yaml.safe_load(config_path.read_text())
     env = env if env is not None else dict(os.environ)
+    cfg: dict[str, Any] = raw_cfg if isinstance(raw_cfg, dict) else {}
+    resolved = substitute_env(cfg, env)
+    if isinstance(resolved, dict):
+        cfg = resolved
+    specs = load_providers(cfg)[:limit]
 
     results: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(specs)))) as pool:

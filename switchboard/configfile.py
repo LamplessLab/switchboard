@@ -90,6 +90,29 @@ def remove_provider(path: Path | str, name: str) -> None:
     write_doc(path, doc)
 
 
+def remove_model(path: Path | str, provider: str, model: str) -> None:
+    """Remove one model from a provider and persist the result.
+
+    A provider must keep at least one model, so removing the last one is
+    rejected with a hint to remove the provider instead.
+    """
+    doc = read_doc(path)
+    found = _find_model(doc, provider, model)
+    if found is None:
+        raise ValidationError(f"model {model!r} not found under provider {provider!r}")
+    p, _ = found
+    models = [
+        m for m in p.get("models") or [] if not (isinstance(m, dict) and m.get("name") == model)
+    ]
+    if not models:
+        raise ValidationError(
+            f"provider {provider!r} would have no models left; remove the provider instead"
+        )
+    p["models"] = models
+    _validate_providers(doc)
+    write_doc(path, doc)
+
+
 def _find_model(
     doc: dict[str, Any], provider: str, model: str
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:

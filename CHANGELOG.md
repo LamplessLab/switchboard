@@ -16,6 +16,8 @@ First usable release.
 - `switchboard` CLI: `probe`, `prices`, `capabilities`, `serve`, `list`,
   `models`, `add`, `remove`, `enable`, `disable`, `context` — JSON on stdout by
   default, `--human` for tables, non-zero exit on validation errors.
+  `remove <provider> --model <model>` drops a single model; the bare form drops
+  the provider.
 - `python -m switchboard` as an alternative entry point.
 - `install.sh` / `uninstall.sh`: GitHub-based install into `~/.switchboard`
   with the `switchboard` command linked into `~/.local/bin`.
@@ -29,5 +31,14 @@ First usable release.
 - `add --models`: one flag is one model (`name[,capability,...]`) and may be
   repeated. It used to split the spec on commas twice, creating one model per
   capability token.
+- `probe` crashed on switchboard's own list-form config (`AttributeError:
+  'list' object has no attribute 'items'`). It now accepts both the list form
+  and the legacy mapping form, skips disabled models, and resolves `${VAR}`
+  references like the server does.
+- `POST /v1/chat/completions` accepted `messages` of any type and forwarded it
+  upstream; it now answers `400` unless `messages` is a list of objects.
+- `POST /v1/messages` returned `404` on the served instance even though the
+  Anthropic surface existed and was tested; it is now mounted on the same port
+  and shares routing, cost gate, and breaker with the OpenAI endpoint.
 
 [0.1.0]: https://github.com/LamplessLab/switchboard/releases/tag/v0.1.0

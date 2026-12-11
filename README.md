@@ -150,9 +150,31 @@ LM Studio — any OpenAI-compatible `base_url`), an auth mode (`single` = one be
 token, `keys` = per-user API keys), and spend caps. Keys are read from the
 environment at boot and never written to disk.
 
-Upstream contract: OpenAI-compatible chat completions only. Anything that speaks
+Upstream contract: OpenAI-compatible chat completions. Anything that speaks
 that protocol is a provider — that is what makes local models (Ollama, vLLM)
-first-class citizens instead of a special case.
+first-class citizens instead of a special case. The same port also answers the
+Anthropic Messages API at `POST /v1/messages` (non-streaming), translated to the
+same routing, cost gate, and breaker.
+
+### Managing providers from the CLI
+
+`switchboard.yaml` is the source of truth; these commands edit it in place
+(JSON out by default, add `--human` for a compact listing):
+
+```
+switchboard list                       # providers and models
+switchboard models <provider>          # models of one provider
+switchboard add <provider> --base-url https://api.example/v1 \
+    --models 'gpt-4o,text,vision' --models embed-1
+switchboard remove <provider>          # drop a whole provider
+switchboard remove <provider> --model embed-1   # drop one model
+switchboard enable  <model> --provider <provider>
+switchboard disable <model> --provider <provider>
+switchboard context <model> 128000 --provider <provider>   # declare context window
+switchboard context <model> auto   --provider <provider>   # forget it
+switchboard probe                      # ping every upstream (writes data/probe.json)
+```
+
 
 Multi-tenancy changes the model slightly: spend ceilings and quality floors are
 per-user/per-deployment, not global. The routing math does not change.
