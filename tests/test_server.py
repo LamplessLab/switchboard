@@ -84,7 +84,7 @@ def _start_server(env: dict[str, str] | None, transport: FakeTransport, **overri
     server = make_server(("127.0.0.1", 0), config, transport=transport)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    host, port = server.server_address
+    host, port = server.server_address[0], server.server_address[1]
     return server, f"http://{host}:{port}"
 
 
