@@ -170,3 +170,20 @@ def test_healthcheck_path_is_health_table() -> None:
     blob = str(check.get("test"))
     for path in ("/health",):
         assert path in blob
+
+
+# --- package data ----------------------------------------------------------
+
+
+def test_package_data_ships_every_runtime_yaml() -> None:
+    """Every data file the code loads from its own package dir is shipped.
+
+    ``price_source``/``prices`` read ``fx.yaml``/``prices.yaml`` next to the
+    module; a wheel that omits one silently loses the feature, so the
+    package-data list in pyproject.toml must name every yaml in the package.
+    """
+    pyproject = _read(ROOT / "pyproject.toml")
+    package_yamls = sorted(p.name for p in (ROOT / "switchboard").glob("*.yaml"))
+    assert package_yamls
+    for name in package_yamls:
+        assert name in pyproject, f"{name} missing from [tool.setuptools.package-data]"

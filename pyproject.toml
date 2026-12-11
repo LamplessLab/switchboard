@@ -39,7 +39,7 @@ switchboard = "switchboard.cli:main"
 include = ["switchboard*"]
 
 [tool.setuptools.package-data]
-switchboard = ["prices.yaml"]
+switchboard = ["prices.yaml", "fx.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
