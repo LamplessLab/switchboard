@@ -14,7 +14,7 @@ YAML:
 ## 2. Install switchboard
 
     pip install switchboard
-    lampd --version
+    switchboard --version
 
 ## 3. Write the config
 
@@ -49,7 +49,7 @@ in `switchboard/prices.yaml`, it is booked at an estimated tier — never at zer
 ## 4. Serve
 
     export SWITCHBOARD_AUTH_TOKEN="<a-long-random-token>"
-    lampd serve --config switchboard-openai.yaml
+    switchboard serve --config switchboard-openai.yaml
 
 ## 5. Verify
 

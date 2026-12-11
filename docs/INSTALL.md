@@ -1,6 +1,6 @@
 # Install
 
-Switchboard is a Python package that installs a `lampd` console script.
+Switchboard is a Python package that installs a `switchboard` console script.
 
 ## Install
 
@@ -20,7 +20,7 @@ writable and edit as needed:
 Set the required environment variables (token setup below), then start the
 server:
 
-    lampd serve --config /tmp/switchboard.yaml
+    switchboard serve --config /tmp/switchboard.yaml
 
 The server listens on 127.0.0.1:8000 and serves `GET /health`.
 
@@ -40,7 +40,7 @@ entry with `key_env: NAME` needs `NAME` exported (e.g. `DEEPSEEK_API_KEY`).
 - `config references ${X} but env var 'X' is unset or empty` — export `X`.
 - `cannot read config <path>` — check the path.
 - Boot fails immediately with a validation message — fix the config or the environment.
-- `lampd: command not found` after install — re-run `pip install switchboard`.
+- `switchboard: command not found` after install — re-run `pip install switchboard`.
 
 ## Nightly catalog probe (macOS)
 

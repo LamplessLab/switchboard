@@ -64,7 +64,7 @@ def test_dockerfile_builds_and_installs_the_package() -> None:
     assert "pyproject.toml" in text
     assert "pip wheel" in text or "pip install" in text
     # The default command runs the server via the installed console script.
-    assert "lampd" in text
+    assert "switchboard" in text
     assert "serve" in text
 
 

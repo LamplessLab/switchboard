@@ -16,7 +16,7 @@ Ollama exposes an OpenAI-compatible API at `/v1`. Confirm the model is there:
 ## 2. Install switchboard
 
     pip install switchboard
-    lampd --version
+    switchboard --version
 
 From a checkout instead:
 
@@ -52,7 +52,7 @@ availability ranking for the classes it serves.
 ## 4. Set the client token and serve
 
     export SWITCHBOARD_AUTH_TOKEN="<a-long-random-token>"
-    lampd serve --config switchboard-local.yaml
+    switchboard serve --config switchboard-local.yaml
 
 The server listens on `127.0.0.1:8000`. Leave it running in this terminal.
 
@@ -81,7 +81,7 @@ Point any OpenAI-compatible client at the same base URL:
 - Add a second local model with a `vision` capability if you need image input;
   otherwise a vision request fails closed with `no model available for class
   'vision'`.
-- `ollama serve` must be running before `lampd serve` handles a request. If it
+- `ollama serve` must be running before `switchboard serve` handles a request. If it
   is down, the proxy returns `502 upstream_error`.
 - Streaming is not forwarded; the switchboard always requests a single JSON
   response.

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Switchboard installer: clone/update the repo, build a venv, install the
+# package, and link the `switchboard` command into ~/.local/bin.
+#
+# Usage, from a checkout:      ./install.sh
+# Or without cloning first:    curl -fsSL https://raw.githubusercontent.com/LamplessLab/switchboard/main/install.sh | bash
+#
+# Overrides: SWITCHBOARD_REPO, SWITCHBOARD_SRC, SWITCHBOARD_BIN, PYTHON.
+set -euo pipefail
+
+REPO_URL="${SWITCHBOARD_REPO:-https://github.com/LamplessLab/switchboard}"
+SRC_DIR="${SWITCHBOARD_SRC:-$HOME/.switchboard}"
+VENV="$SRC_DIR/venv"
+BIN_DIR="${SWITCHBOARD_BIN:-$HOME/.local/bin}"
+
+say() { printf '== %s\n' "$*"; }
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+PY="${PYTHON:-python3}"
+command -v "$PY" >/dev/null 2>&1 || fail "python3 not found (need Python 3.11+)"
+"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+  || fail "Python 3.11+ required, found $("$PY" -V 2>&1)"
+
+if [ -d "$SRC_DIR/.git" ]; then
+  say "updating $SRC_DIR"
+  git -C "$SRC_DIR" pull --ff-only
+else
+  say "cloning $REPO_URL -> $SRC_DIR"
+  git clone --depth 1 "$REPO_URL" "$SRC_DIR"
+fi
+
+say "installing into $VENV"
+"$PY" -m venv "$VENV"
+"$VENV/bin/pip" install --quiet --upgrade pip
+"$VENV/bin/pip" install --quiet "$SRC_DIR"
+
+mkdir -p "$BIN_DIR"
+ln -sf "$VENV/bin/switchboard" "$BIN_DIR/switchboard"
+say "installed: $BIN_DIR/switchboard"
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) say "note: $BIN_DIR is not on PATH; add: export PATH=\"$BIN_DIR:\$PATH\"" ;;
+esac
+
+"$BIN_DIR/switchboard" --version
+say "OK"

@@ -17,6 +17,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 SMOKE = ROOT / "scripts" / "cold_start_smoke.sh"
+INSTALL_SH = ROOT / "install.sh"
+UNINSTALL_SH = ROOT / "uninstall.sh"
 
 README_TEXT = README.read_text()
 SMOKE_TEXT = SMOKE.read_text()
@@ -33,8 +35,8 @@ ENV_ROWS = [
 # Commands the smoke script is allowed to shell out to, and the README snippet
 # that must document each one.
 DOCUMENTED_COMMANDS = [
-    ("lampd --version", "lampd --version"),
-    ("lampd serve --help", "lampd serve --help"),
+    ("switchboard --version", "switchboard --version"),
+    ("switchboard serve --help", "switchboard serve --help"),
 ]
 
 
@@ -51,8 +53,9 @@ def test_readme_has_quick_start_section() -> None:
     assert re.search(r"(?m)^## Quick start\s*$", README_TEXT)
 
 
-def test_readme_documents_pypi_install() -> None:
-    assert "pip install switchboard" in README_TEXT
+def test_readme_documents_github_install() -> None:
+    assert "git+https://github.com/LamplessLab/switchboard" in README_TEXT
+    assert "./install.sh" in README_TEXT
 
 
 def test_readme_documents_local_wheel_install() -> None:
@@ -101,7 +104,7 @@ def test_smoke_script_exists_and_is_executable() -> None:
 
 def test_smoke_script_is_dependency_free() -> None:
     # Only bash builtins, the standard library via python3 -m venv/pip, and the
-    # documented lampd commands. No curl, docker, network fetchers, or jq.
+    # documented switchboard commands. No curl, docker, network fetchers, or jq.
     for forbidden in ("curl", "wget", "docker", "npm", "jq", "brew"):
         assert forbidden not in SMOKE_TEXT, forbidden
 
@@ -122,8 +125,8 @@ def test_smoke_only_runs_documented_commands(command: str, documented: str) -> N
     assert documented in README_TEXT, documented
 
 
-def test_smoke_runs_no_undocumented_lampd_subcommand() -> None:
-    used = set(re.findall(r"\$LAMPD\s+([a-z-]+)", SMOKE_TEXT))
+def test_smoke_runs_no_undocumented_switchboard_subcommand() -> None:
+    used = set(re.findall(r"\$SWITCHBOARD\s+([a-z-]+)", SMOKE_TEXT))
     assert used <= {"--version", "serve"}, used
 
 
@@ -149,5 +152,18 @@ def test_smoke_script_runs_green(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert "lampd" in proc.stdout
+    assert "switchboard" in proc.stdout
     assert "== OK" in proc.stdout
+
+
+def test_install_scripts_exist_and_are_executable() -> None:
+    for script in (INSTALL_SH, UNINSTALL_SH):
+        assert script.is_file(), script
+        assert script.stat().st_mode & stat.S_IXUSR, f"{script.name} must be executable"
+
+
+def test_install_script_contract() -> None:
+    text = INSTALL_SH.read_text()
+    assert "set -euo pipefail" in text
+    assert "-m venv" in text and "pip" in text
+    assert "ln -sf" in text and "switchboard" in text

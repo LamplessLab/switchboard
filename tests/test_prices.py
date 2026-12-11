@@ -183,7 +183,7 @@ def test_cli_prices_missing_probe_is_an_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["prices", "--probe", str(tmp_path / "absent.json")]) == 2
-    assert "run `lampd probe` first" in capsys.readouterr().err
+    assert "run `switchboard probe` first" in capsys.readouterr().err
 
 
 def test_cli_prices_audit_reports_unverified(

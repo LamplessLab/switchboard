@@ -1,7 +1,6 @@
-"""lampd/switchboard — switchboard control CLI.
+"""switchboard control CLI.
 
-Original ``lampd`` subcommands (probe, prices, capabilities, serve) are
-preserved. ``switchboard add|remove|enable|disable|context|list|models`` are the
+Core subcommands (probe, prices, capabilities, serve) are preserved. ``switchboard add|remove|enable|disable|context|list|models`` are the
 agent-friendly config-management operations: scriptable, JSON to stdout
 (unless ``--human``), exit non-zero on error.
 """
@@ -41,8 +40,8 @@ from .providers import ValidationError
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="lampd", description="adaptive LLM switchboard")
-    p.add_argument("--version", action="version", version=f"lampd {__version__}")
+    p = argparse.ArgumentParser(prog="switchboard", description="adaptive LLM switchboard")
+    p.add_argument("--version", action="version", version=f"switchboard {__version__}")
     sub = p.add_subparsers(dest="cmd")
 
     probe = sub.add_parser("probe", help="measure the provider pool (PLAN 0.1)")
@@ -106,7 +105,9 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument(
         "--models",
         required=True,
-        help="model[,capability,...] e.g. 'gpt-4o,text,vision'",
+        action="append",
+        help="model[,capability,...]; repeat the flag for more models, "
+        "e.g. --models 'gpt-4o,text,vision' --models embed-1",
     )
     add.add_argument("--config", default="switchboard.yaml")
     add.add_argument("--human", action="store_true")
@@ -218,7 +219,7 @@ def _cmd_prices(
     from .prices import attach_prices, load_sheet, price_table, unverified_rows
 
     if not probe_path.exists():
-        print(f"no probe file at {probe_path} — run `lampd probe` first", file=sys.stderr)
+        print(f"no probe file at {probe_path} — run `switchboard probe` first", file=sys.stderr)
         return 2
     sheet = load_sheet(sheet_path)
     records = json.loads(probe_path.read_text())
@@ -320,8 +321,8 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.key_env:
         provider["key_env"] = args.key_env
     models = []
-    for slug in args.models.split(","):
-        parts = [part.strip() for part in slug.split(",") if part.strip()]
+    for spec in args.models:
+        parts = [part.strip() for part in spec.split(",") if part.strip()]
         if not parts:
             continue
         capabilities = parts[1:] or ["default"]

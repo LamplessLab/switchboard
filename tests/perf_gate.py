@@ -68,11 +68,11 @@ def test_import_time_budget() -> None:
 
 
 def test_cold_start_version_budget() -> None:
-    """`lampd --version` cold start must stay under QUALITY.md's 1.5s budget."""
+    """`switchboard --version` cold start must stay under QUALITY.md's 1.5s budget."""
     _skip_if_overloaded()
-    lampd = Path(sys.executable).with_name("lampd")
-    if lampd.exists():
-        cmd = [str(lampd), "--version"]
+    switchboard = Path(sys.executable).with_name("switchboard")
+    if switchboard.exists():
+        cmd = [str(switchboard), "--version"]
     else:
         # Fallback for environments without the console script installed.
         cmd = [
@@ -81,8 +81,8 @@ def test_cold_start_version_budget() -> None:
             "from switchboard.cli import main; raise SystemExit(main(['--version']))",
         ]
     rc, elapsed, out, err = _run(cmd)
-    assert rc == 0, f"lampd --version failed: {err}"
-    assert "lampd" in out.lower()
+    assert rc == 0, f"switchboard --version failed: {err}"
+    assert "switchboard" in out.lower()
     assert elapsed < COLD_START_BUDGET_S, (
         f"cold start took {elapsed:.3f}s, budget <{COLD_START_BUDGET_S:.1f}s "
         "(QUALITY.md: cold start < 1.5 s)"

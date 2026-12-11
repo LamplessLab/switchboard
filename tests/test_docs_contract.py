@@ -279,7 +279,7 @@ def test_quickstart_exists_and_shows_the_workflow(path: Path) -> None:
     assert path.is_file(), path
     text = path.read_text()
     assert "pip install switchboard" in text
-    assert "lampd serve --config" in text
+    assert "switchboard serve --config" in text
     assert "SWITCHBOARD_AUTH_TOKEN" in text
     assert "/health" in text
     assert "/v1/models" in text

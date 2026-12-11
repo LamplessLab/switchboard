@@ -26,5 +26,5 @@ RUN useradd --create-home --uid 10001 switchboard \
 USER switchboard
 VOLUME ["/data"]
 EXPOSE 8000
-ENTRYPOINT ["lampd"]
+ENTRYPOINT ["switchboard"]
 CMD ["serve", "--config", "switchboard.yaml"]

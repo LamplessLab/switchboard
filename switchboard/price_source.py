@@ -423,7 +423,7 @@ def fetch_page(url: str, *, timeout: float = FETCH_TIMEOUT_S) -> str | None:
     request = urllib.request.Request(  # noqa: S310
         url,
         headers={
-            "User-Agent": "lampd-price-audit/0.1 (+https://github.com/LamplessLab/switchboard)"
+            "User-Agent": "switchboard-price-audit/0.1 (+https://github.com/LamplessLab/switchboard)"
         },
     )
     try:

@@ -1,11 +1,11 @@
 # Configuration reference
 
-`lampd serve` reads one YAML file and validates all of it before the listener
+`switchboard serve` reads one YAML file and validates all of it before the listener
 opens. This page is the complete reference for that file. Every key below is
 enforced by `switchboard/config.py` and `switchboard/providers.py`; unknown
 keys are boot errors, never silent no-ops.
 
-    lampd serve --config switchboard.yaml
+    switchboard serve --config switchboard.yaml
 
 `--config` defaults to `switchboard.yaml` in the current directory. The sample
 at the repo root is a working starting point; the three

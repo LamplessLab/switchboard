@@ -69,12 +69,22 @@ No eval set, no adaptive routing. That's a hard prerequisite, not a nice-to-have
 ## Install
 
 Switchboard is a normal Python package (Python 3.11+) with one console script,
-`lampd`. Two supported installs:
-
-From PyPI:
+`switchboard`. Recommended install (from GitHub):
 
 ```
-pip install switchboard
+git clone https://github.com/LamplessLab/switchboard
+cd switchboard
+./install.sh
+```
+
+`install.sh` creates a venv under `~/.switchboard`, installs the package, and
+links `switchboard` into `~/.local/bin` (keep that on your `PATH`). Remove it
+again with `./uninstall.sh`.
+
+Or install with pip straight from the repo:
+
+```
+pip install git+https://github.com/LamplessLab/switchboard
 ```
 
 From a local checkout (build a wheel, then install it into a clean venv):
@@ -87,27 +97,27 @@ pip install dist/switchboard-*.whl
 Verify the install and prove a cold start works end to end:
 
 ```
-lampd --version
+switchboard --version
 ./scripts/cold_start_smoke.sh
 ```
 
 `scripts/cold_start_smoke.sh` builds a throwaway virtualenv, installs the
-package into it, and runs only documented commands (`lampd --version`,
-`lampd serve --help`). It exits non-zero on the first failure and needs
+package into it, and runs only documented commands (`switchboard --version`,
+`switchboard serve --help`). It exits non-zero on the first failure and needs
 nothing but the standard library and `pip`.
 
 ## Quick start
 
 ```
 # 1. install (see above)
-pip install switchboard
+./install.sh
 
 # 2. export the required token and at least one upstream key
 export SWITCHBOARD_AUTH_TOKEN="choose-a-long-random-token"
 export DEEPSEEK_API_KEY="sk-..."
 
 # 3. point the sample config at your upstreams and serve it
-lampd serve --config switchboard.yaml
+switchboard serve --config switchboard.yaml
 ```
 
 The server listens on `127.0.0.1:8000`. `GET /health` answers before auth;
@@ -125,8 +135,8 @@ The product is deployable in two ways, and both matter:
 Self-host (single user or a small group)
 
 ```
-pip install switchboard
-lampd serve --config switchboard.yaml
+pip install git+https://github.com/LamplessLab/switchboard
+switchboard serve --config switchboard.yaml
 ```
 
 ```
@@ -218,9 +228,9 @@ MIT — see [LICENSE](LICENSE).
 
 ## Quick Install
 
-    pip install switchboard
-    lampd --help
+    git clone https://github.com/LamplessLab/switchboard && cd switchboard && ./install.sh
+    switchboard --help
 
 Copy `switchboard.yaml`, export `SWITCHBOARD_AUTH_TOKEN=<token>`, then run:
 
-    lampd serve --config switchboard.yaml
+    switchboard serve --config switchboard.yaml

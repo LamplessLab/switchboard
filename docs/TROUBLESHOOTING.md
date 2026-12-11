@@ -8,7 +8,7 @@ config problem — this page maps those messages to a fix.
 
 ## Boot errors
 
-`lampd serve` validates the whole file before listening. A boot failure exits
+`switchboard serve` validates the whole file before listening. A boot failure exits
 non-zero (CLI exit code `2`) and prints one validation message.
 
 | Message (or fragment) | Fix |
@@ -28,7 +28,7 @@ non-zero (CLI exit code `2`) and prints one validation message.
 | `auth must be a mapping with a 'mode' field` | Write `auth: {mode: single}` (or `keys`), not a bare string. |
 | `auth: unknown field(s)` | Only `mode` and `keys_file` are accepted under `auth`. |
 | `auth.mode must be one of` | Use `single` or `keys`. |
-| `SWITCHBOARD_AUTH_TOKEN must be set for auth.mode=single` | Export a non-empty token before `lampd serve`. |
+| `SWITCHBOARD_AUTH_TOKEN must be set for auth.mode=single` | Export a non-empty token before `switchboard serve`. |
 | `auth.mode=keys requires a keys_file path` | Set `auth.keys_file` in YAML or export `SWITCHBOARD_KEYS_FILE`. |
 | `keys_file <path> is a directory` | Point `keys_file` at a file, not a directory. |
 | `keys_file parent directory <path> does not exist` | Create the parent directory first. |
@@ -37,7 +37,7 @@ non-zero (CLI exit code `2`) and prints one validation message.
 | `spend_caps.window_s must be a positive finite number` | Same rule as above. |
 | `config references ${NAME} but env var 'NAME' is unset or empty` | Export `NAME`; empty is treated like unset. |
 | `cannot load price sheet` | The packaged `switchboard/prices.yaml` is missing or malformed; reinstall the package. |
-| `lampd: command not found` | The install did not put the console script on `PATH`; reinstall or use `.venv/bin/lampd`. |
+| `switchboard: command not found` | The install did not put the console script on `PATH`; reinstall or use `.venv/bin/switchboard`. |
 
 If the message mentions a key by name, the fix is the environment, not the
 YAML: values are never committed, only referenced.
@@ -127,7 +127,7 @@ routed again from scratch.
 ## Local checks
 
     # is the config valid at all?
-    SWITCHBOARD_AUTH_TOKEN=x lampd serve --config switchboard.yaml
+    SWITCHBOARD_AUTH_TOKEN=x switchboard serve --config switchboard.yaml
 
     # what does the proxy think it loaded?
     curl -s http://127.0.0.1:8000/health

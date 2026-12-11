@@ -14,7 +14,7 @@ never put it in the YAML:
 ## 2. Install switchboard
 
     pip install switchboard
-    lampd --version
+    switchboard --version
 
 ## 3. Write the config
 
@@ -53,7 +53,7 @@ an estimated tier, never at zero.
 ## 4. Serve
 
     export SWITCHBOARD_AUTH_TOKEN="<a-long-random-token>"
-    lampd serve --config switchboard-siliconflow.yaml
+    switchboard serve --config switchboard-siliconflow.yaml
 
 ## 5. Verify
 
