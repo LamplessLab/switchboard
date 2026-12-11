@@ -79,6 +79,11 @@ _DELETE = "DELETE FROM api_keys WHERE key_id = ?"
 
 _COUNT = "SELECT COUNT(*) FROM api_keys"
 
+_LIST = """
+SELECT key_id, user_id, created_ts, revoked FROM api_keys
+ORDER BY created_ts, key_id
+"""
+
 # A clock is any callable returning epoch seconds. Injected, never read here.
 Clock = Callable[[], float]
 
@@ -250,6 +255,19 @@ class KeyStore:
         """How many rows the store holds, live and revoked alike."""
         row = self._conn.execute(_COUNT).fetchone()
         return int(row[0]) if row is not None else 0
+
+    def list_keys(self) -> list[dict[str, object]]:
+        """Every key row, oldest first: ids and metadata, never secret material."""
+        rows = self._conn.execute(_LIST).fetchall()
+        return [
+            {
+                "key_id": str(row[0]),
+                "user_id": str(row[1]),
+                "created_ts": float(row[2]),
+                "revoked": bool(row[3]),
+            }
+            for row in rows
+        ]
 
     def close(self) -> None:
         self._conn.close()

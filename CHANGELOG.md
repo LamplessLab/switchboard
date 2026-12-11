@@ -14,10 +14,10 @@ First usable release.
   `/v1/models`) and Anthropic-compatible (`/v1/messages`), with capability
   routing (text / vision / long / fast) on top of live availability routing.
 - `switchboard` CLI: `probe`, `prices`, `capabilities`, `serve`, `list`,
-  `models`, `add`, `remove`, `enable`, `disable`, `context` — JSON on stdout by
-  default, `--human` for tables, non-zero exit on validation errors.
+  `models`, `add`, `remove`, `enable`, `disable`, `context`, `keys` — JSON on
+  stdout by default, `--human` for tables, non-zero exit on validation errors.
   `remove <provider> --model <model>` drops a single model; the bare form drops
-  the provider.
+  the provider. `keys issue|list|revoke` manage per-user API keys.
 - `python -m switchboard` as an alternative entry point.
 - `install.sh` / `uninstall.sh`: GitHub-based install into `~/.switchboard`
   with the `switchboard` command linked into `~/.local/bin`.

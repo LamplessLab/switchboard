@@ -172,6 +172,9 @@ switchboard enable  <model> --provider <provider>
 switchboard disable <model> --provider <provider>
 switchboard context <model> 128000 --provider <provider>   # declare context window
 switchboard context <model> auto   --provider <provider>   # forget it
+switchboard keys issue alice           # mint a per-user key (auth.mode: keys; plaintext shown once)
+switchboard keys list                  # key ids, owners, revoked state
+switchboard keys revoke alice-1
 switchboard probe                      # ping every upstream (writes data/probe.json)
 ```
 

@@ -200,9 +200,17 @@ boot fail rather than opening an unauthenticated listener.
 
 `keys` keeps one hashed key per user in a sqlite store. `keys_file` may be set
 here; if it is null the loader falls back to `SWITCHBOARD_KEYS_FILE`. The
-parent directory must already exist. Keys are minted programmatically with
-`switchboard.auth.KeyStore.issue()` and stored only as SHA-256 hashes; there is
-no CLI subcommand for issuing one yet. Revoke with `KeyStore.revoke(key_id)`.
+parent directory must already exist. Keys are stored only as SHA-256 hashes;
+mint one with the CLI (the plaintext is printed exactly once):
+
+```bash
+switchboard keys issue alice --config switchboard.yaml   # -> {"key_id", "plaintext", ...}
+switchboard keys list   --config switchboard.yaml        # ids, owners, revoked state
+switchboard keys revoke alice-1 --config switchboard.yaml
+```
+
+Programmatic use is equivalent: `switchboard.auth.KeyStore.issue()` and
+`KeyStore.revoke(key_id)`.
 
 ## `spend_caps`
 

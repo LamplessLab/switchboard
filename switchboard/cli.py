@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -18,10 +19,12 @@ from typing import Any
 import yaml
 
 from . import __version__
+from .auth import AuthKeyError, KeyStore, load_store
 from .capabilities import DEFAULT_OUT as CAPABILITIES_OUT
 from .capabilities import DEFAULT_PROBE as CAPABILITIES_PROBE
 from .configfile import (
     add_provider,
+    read_doc,
     remove_model,
     remove_provider,
     set_model_context_window,
@@ -146,6 +149,21 @@ def build_parser() -> argparse.ArgumentParser:
     ctx.add_argument("--config", default="switchboard.yaml")
     ctx.add_argument("--human", action="store_true")
     ctx.set_defaults(func=_cmd_context)
+
+    keys = sub.add_parser("keys", help="manage per-user API keys (auth.mode: keys)")
+    keys_sub = keys.add_subparsers(dest="keys_cmd", required=True)
+    k_issue = keys_sub.add_parser("issue", help="mint a key; the plaintext is printed once")
+    k_issue.add_argument("user", help="user id the key belongs to")
+    k_issue.add_argument("--key-id", help="explicit key id (default: random)")
+    k_issue.add_argument("--config", default="switchboard.yaml")
+    k_issue.add_argument("--human", action="store_true")
+    k_list = keys_sub.add_parser("list", help="list key ids, owners and state")
+    k_list.add_argument("--config", default="switchboard.yaml")
+    k_list.add_argument("--human", action="store_true")
+    k_revoke = keys_sub.add_parser("revoke", help="revoke a key by id")
+    k_revoke.add_argument("key_id")
+    k_revoke.add_argument("--config", default="switchboard.yaml")
+    k_revoke.add_argument("--human", action="store_true")
 
     return p
 
@@ -401,6 +419,69 @@ def _cmd_context(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_key_store(config: str) -> KeyStore:
+    doc = read_doc(Path(config))
+    auth = doc.get("auth")
+    keys_file = auth.get("keys_file") if isinstance(auth, dict) else None
+    if not keys_file:
+        keys_file = os.environ.get("SWITCHBOARD_KEYS_FILE")
+    if not keys_file or not isinstance(keys_file, str):
+        raise ValidationError(
+            "auth.keys_file is not set in the config (and SWITCHBOARD_KEYS_FILE is empty)"
+        )
+    return load_store(keys_file)
+
+
+def _cmd_keys_issue(args: argparse.Namespace) -> int:
+    store = _open_key_store(args.config)
+    try:
+        issued = store.issue(args.user, key_id=args.key_id)
+    finally:
+        store.close()
+    if args.human:
+        print(f"key_id:    {issued.key_id}")
+        print(f"user_id:   {issued.user_id}")
+        print(f"plaintext: {issued.plaintext}   (shown once, store it now)")
+    else:
+        _print(
+            {
+                "ok": True,
+                "action": "issue",
+                "key_id": issued.key_id,
+                "user_id": issued.user_id,
+                "plaintext": issued.plaintext,
+            }
+        )
+    return 0
+
+
+def _cmd_keys_list(args: argparse.Namespace) -> int:
+    store = _open_key_store(args.config)
+    try:
+        rows = store.list_keys()
+    finally:
+        store.close()
+    if args.human:
+        for row in rows:
+            state = "revoked" if row["revoked"] else "live"
+            print(f"{row['key_id']:20s} {row['user_id']:20s} {state}")
+        if not rows:
+            print("no keys")
+    else:
+        _print(rows)
+    return 0
+
+
+def _cmd_keys_revoke(args: argparse.Namespace) -> int:
+    store = _open_key_store(args.config)
+    try:
+        revoked = store.revoke(args.key_id)
+    finally:
+        store.close()
+    _print({"ok": revoked, "action": "revoke", "key_id": args.key_id}, args.human)
+    return 0
+
+
 def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "prices" and args.dry_run and not args.source:
@@ -461,7 +542,13 @@ def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
             return _cmd_disable(args)
         if args.cmd == "context":
             return _cmd_context(args)
-    except ValidationError as error:
+        if args.cmd == "keys":
+            if args.keys_cmd == "issue":
+                return _cmd_keys_issue(args)
+            if args.keys_cmd == "list":
+                return _cmd_keys_list(args)
+            return _cmd_keys_revoke(args)
+    except (ValidationError, AuthKeyError) as error:
         print(str(error), file=sys.stderr)
         return 2
     build_parser().print_help()
