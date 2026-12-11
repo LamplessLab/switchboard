@@ -11,3 +11,4 @@ htmlcov/
 .ruff_cache/
 build/
 dist/
+STATUS.md
