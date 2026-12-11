@@ -12,3 +12,6 @@ htmlcov/
 build/
 dist/
 STATUS.md
+e2e/stub.log
+e2e/keys.db
+e2e/sb-keys.yaml

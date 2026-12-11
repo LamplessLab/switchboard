@@ -254,6 +254,8 @@ The switchboard's contribution is narrow and specific: **capability superset rou
 ```
 pip install -e ".[dev]"
 ./scripts/check.sh   # ruff, mypy, perf gate, full test suite
+python e2e/e2e.py    # black-box: live server + stub upstream (routing, auth, keys, caps)
+python e2e/leak.py   # RSS growth over 450 requests
 ```
 
 CI runs the same `scripts/check.sh` on every push.

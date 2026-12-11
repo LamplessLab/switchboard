@@ -63,6 +63,9 @@ ignore = ["S101"]
 "switchboard/dashboard.py" = ["E501"]
 # Probe/ops scripts hit operator-provided URLs (env-configurable, local hosts)
 "scripts/*" = ["S603", "S607", "S310"]
+# e2e harness: fixed test tokens, 127.0.0.1 URLs, the local interpreter as the
+# child process, and best-effort cleanup around process teardown.
+"e2e/*" = ["S105", "S106", "S108", "S110", "S310", "S603", "S607", "SIM105", "RUF005", "RUF059"]
 # logging.py keeps a long-lived append handle for SWITCHBOARD_LOG_FILE;
 # a context manager would close it between records.
 "switchboard/logging.py" = ["SIM115"]
