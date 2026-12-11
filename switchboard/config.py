@@ -25,6 +25,7 @@ _TOP_LEVEL_FIELDS = {
     "decision_model",
     "decider_model",
     "free_epsilon",
+    "expose_models",
 }
 _AUTH_FIELDS = {"mode", "keys_file"}
 _DECISION_MODEL_FIELDS = {"model", "provider", "enabled"}
@@ -146,6 +147,9 @@ def load_config(
         raise ValidationError("free_epsilon must be a number")
     if not 0.0 <= float(free_epsilon) <= 1.0:
         raise ValidationError("free_epsilon must be in [0, 1]")
+    expose_models = raw.get("expose_models", True)
+    if not isinstance(expose_models, bool):
+        raise ValidationError("expose_models must be a boolean")
     try:
         sheet = load_sheet(Path(sheet_path))
     except (OSError, CostError, ValueError) as exc:
@@ -171,4 +175,5 @@ def load_config(
         decision_model=decision_model,
         decider_model=decider_model.strip(),
         free_epsilon=free_epsilon,
+        expose_models=expose_models,
     )

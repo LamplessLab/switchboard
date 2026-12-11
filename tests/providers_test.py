@@ -22,6 +22,7 @@ from switchboard.providers import (
     ValidationError,
     load_providers,
     parse_providers,
+    pool_context_window,
 )
 
 # A minimal valid record; each malformed case below mutates one thing.
@@ -312,3 +313,67 @@ def test_resolve_key_reads_process_environment(monkeypatch: pytest.MonkeyPatch) 
     assert provider.resolve_key() == "sk-from-process-env"
     monkeypatch.delenv("DEEPSEEK_API_KEY")
     assert provider.resolve_key() is None
+
+
+def _ctx_pool(*windows: int | None) -> list[Provider]:
+    models = tuple(
+        Model(f"m{i}", frozenset({"text"}), context_window=window)
+        for i, window in enumerate(windows)
+    )
+    return [
+        Provider(
+            name="p",
+            kind="remote",
+            base_url="https://p.example/v1",
+            models=models,
+            cost_tier="free",
+        )
+    ]
+
+
+def test_pool_context_takes_largest_size_most_models_can_serve() -> None:
+    # 512k is served by 3 of 5 declared models: most of the pool.
+    info = pool_context_window(_ctx_pool(512_000, 512_000, 512_000, 128_000, 128_000))
+    assert info == {"window": 512_000, "declared": 5, "models": 5}
+
+
+def test_pool_context_even_split_does_not_inflate() -> None:
+    # Exactly half can serve 4M: not "most", so step down to what all serve.
+    info = pool_context_window(_ctx_pool(4_000_000, 4_000_000, 128_000, 128_000))
+    assert info["window"] == 128_000
+
+
+def test_pool_context_excludes_undeclared_from_the_vote() -> None:
+    info = pool_context_window(_ctx_pool(1_000_000, None, None))
+    assert info == {"window": 1_000_000, "declared": 1, "models": 3}
+
+
+def test_pool_context_without_declarations_is_unbounded() -> None:
+    assert pool_context_window(_ctx_pool(None, None)) == {
+        "window": None,
+        "declared": 0,
+        "models": 2,
+    }
+
+
+def test_pool_context_skips_disabled_models() -> None:
+    provider = _ctx_pool(4_000_000, 128_000)[0]
+    enabled_model, disabled_model = provider.models
+    provider = Provider(
+        name=provider.name,
+        kind=provider.kind,
+        base_url=provider.base_url,
+        models=(
+            Model(enabled_model.name, enabled_model.capabilities, context_window=128_000),
+            Model(
+                disabled_model.name,
+                disabled_model.capabilities,
+                context_window=4_000_000,
+                enabled=False,
+            ),
+        ),
+        cost_tier="free",
+    )
+    info = pool_context_window([provider])
+    assert info["window"] == 128_000
+    assert info["declared"] == 1

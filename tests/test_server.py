@@ -69,7 +69,7 @@ class FakeTransport:
         return self.responses.pop(0)
 
 
-def _start_server(env: dict[str, str] | None, transport: FakeTransport):
+def _start_server(env: dict[str, str] | None, transport: FakeTransport, **overrides):
     config = ProxyConfig(
         providers=PROVIDERS,
         sheet=SHEET,
@@ -78,6 +78,7 @@ def _start_server(env: dict[str, str] | None, transport: FakeTransport):
         now=lambda: 1000.0,
         env=env if env is not None else {"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": "sk-bravo"},
         timeout_s=10.0,
+        **overrides,
     )
     server = make_server(("127.0.0.1", 0), config, transport=transport)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -416,6 +417,121 @@ def test_price_override_accepts_admin_token_in_keys_mode(
         )
         assert status == 401
         _assert_unauthorized(payload)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _start_managed_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A server bound to an on-disk config, so the management API can write."""
+    import yaml
+
+    monkeypatch.setenv("SWITCHBOARD_AUTH_TOKEN", TOKEN)
+    path = tmp_path / "switchboard.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "auth": {"mode": "single"},
+                "spend_caps": {"ceiling_usd": 10.0, "window_s": 3600},
+                "providers": [
+                    {
+                        "name": "bravo",
+                        "kind": "remote",
+                        "base_url": "https://bravo.example/v1",
+                        "cost_tier": "free",
+                        "key_env": "BRAVO_KEY",
+                        "models": [{"name": "cheap-model", "capabilities": ["text", "fast"]}],
+                    }
+                ],
+            }
+        )
+    )
+    config = ProxyConfig(
+        providers=PROVIDERS,
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        env={"SWITCHBOARD_AUTH_TOKEN": TOKEN, "BRAVO_KEY": "sk-bravo"},
+        timeout_s=10.0,
+        config_path=str(path),
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=FakeTransport())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    address = server.server_address
+    return server, f"http://{address[0]}:{address[1]}", path
+
+
+def test_model_patch_edits_context_window_and_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+
+    server, base, path = _start_managed_server(tmp_path, monkeypatch)
+    url = f"{base}/api/providers/bravo/models/cheap-model"
+    auth = "Bearer " + TOKEN
+    try:
+        status, payload = _request("PATCH", url, {"context_window": 131072}, auth=auth)
+        assert status == 200, payload
+        assert payload["context_window"] == 131072
+        model = yaml.safe_load(path.read_text())["providers"][0]["models"][0]
+        assert model["context_window"] == 131072
+
+        # The live pool reloaded: /health's pool context sees the declaration.
+        _status, health = _request("GET", f"{base}/health")
+        assert health["pool_context"] == {"window": 131072, "declared": 1, "models": 1}
+
+        status, payload = _request("PATCH", url, {"enabled": False}, auth=auth)
+        assert status == 200, payload
+        assert payload["enabled"] is False
+        model = yaml.safe_load(path.read_text())["providers"][0]["models"][0]
+        assert model["enabled"] is False
+
+        # null clears the declaration; the model goes back to unbounded.
+        status, _payload = _request(
+            "PATCH", url, {"context_window": None, "enabled": True}, auth=auth
+        )
+        assert status == 200
+        model = yaml.safe_load(path.read_text())["providers"][0]["models"][0]
+        assert "context_window" not in model
+        assert model["enabled"] is True
+
+        for bad in ({"context_window": True}, {"context_window": -5}, {"enabled": "yes"}):
+            status, _payload = _request("PATCH", url, bad, auth=auth)
+            assert status == 400, bad
+        status, _payload = _request("PATCH", url, {"temperature": 0.2}, auth=auth)
+        assert status == 400
+        status, _payload = _request("PATCH", url, {}, auth=auth)
+        assert status == 400
+        status, _payload = _request(
+            "PATCH", f"{base}/api/providers/bravo/models/nope", {"enabled": True}, auth=auth
+        )
+        assert status == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_models_list_reports_pool_context() -> None:
+    server, base = _start_server(None, FakeTransport())
+    try:
+        status, payload = _request("GET", f"{base}/v1/models", auth="Bearer " + TOKEN)
+        assert status == 200
+        assert payload["pool_context"] == {"window": None, "declared": 0, "models": 1}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_models_list_can_hide_pool() -> None:
+    server, base = _start_server(None, FakeTransport(), expose_models=False)
+    try:
+        status, payload = _request("GET", f"{base}/v1/models", auth="Bearer " + TOKEN)
+        assert status == 200
+        assert [entry["id"] for entry in payload["data"]] == ["auto"]
+        assert "pool_context" not in payload
+        assert "cheap-model" not in json.dumps(payload)
     finally:
         server.shutdown()
         server.server_close()

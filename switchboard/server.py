@@ -45,6 +45,7 @@ from switchboard.availability import (
 )
 from switchboard.canary import CanaryMonitor
 from switchboard.configfile import (
+    set_model_context_window,
     set_model_enabled,
 )
 from switchboard.cost import (
@@ -63,7 +64,7 @@ from switchboard.price_overrides import (
     save_overrides,
 )
 from switchboard.prices import Price
-from switchboard.providers import Provider, ValidationError
+from switchboard.providers import Provider, ValidationError, pool_context_window
 from switchboard.routing import Candidate, RoutingError, required_class, select_models
 
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
@@ -96,6 +97,10 @@ class _SSEStream:
 
     def close(self) -> None:
         self.response.close()
+
+
+class _SSEClientDisconnect(Exception):
+    """The downstream client stopped accepting relayed SSE bytes."""
 
 
 # Capacity-shaped 4xx: upstream too busy, request too large for that model.
@@ -165,6 +170,7 @@ def model_health_over_log(
             group = by_model.get(name, [])
             total = len(group)
             ok = sum(1 for record in group if record.outcome == "ok")
+            measured = sum(1 for record in group if record.outcome != "client_disconnect")
             samples = [record.latency_ms for record in group]
             percentiles = latency_percentiles(samples)
             health.append(
@@ -172,8 +178,8 @@ def model_health_over_log(
                     "model": name,
                     "provider": provider.name,
                     "requests": total,
-                    "success_rate": (ok / total) if total else 0.0,
-                    "health": _health_label(ok, total),
+                    "success_rate": (ok / measured) if measured else 0.0,
+                    "health": _health_label(ok, measured),
                     "latency_ms": percentiles,
                 }
             )
@@ -238,6 +244,10 @@ class ProxyConfig:
     # ``None`` disables the decision model plug-in.
     decision_model: Mapping[str, object] | None = None
     decider_model: str = "perplexity/pplx-decider-v1.3:free"
+    # Whether GET /v1/models reveals the pool. When False the endpoint answers
+    # with the routing pseudo-model "auto" only, so clients cannot enumerate
+    # upstream models while the router still ignores explicit model names.
+    expose_models: bool = True
 
     def __post_init__(self) -> None:
         if self.rng is None:
@@ -520,8 +530,12 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             epsilon=config.epsilon,
         )
         if decision.chosen is None:
-            raise LookupError("no healthy model available")
-        chosen = cast(Candidate, decision.chosen.candidate)
+            # Availability scores can temporarily have no healthy sample even
+            # though breaker filtering left routable candidates. Keep routing
+            # on the static rank order in that case.
+            chosen = ranked[0]
+        else:
+            chosen = cast(Candidate, decision.chosen.candidate)
     assert isinstance(chosen, Candidate)
     state = breaker_transition(
         config.breaker_states.get(chosen.provider, BreakerState()),
@@ -945,8 +959,11 @@ class _Handler(BaseHTTPRequestHandler):
         chunks = []
         try:
             for chunk in stream:
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    raise _SSEClientDisconnect from exc
                 chunks.append(chunk)
         finally:
             stream.close()
@@ -961,8 +978,11 @@ class _Handler(BaseHTTPRequestHandler):
         # over, or the client reports an empty stream, correctly).
         if raw and not self._stream_has_terminal(raw):
             frame = self._synthetic_terminal_frame(model_name, tokens_in, tokens_out)
-            self.wfile.write(frame)
-            self.wfile.flush()
+            try:
+                self.wfile.write(frame)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise _SSEClientDisconnect from exc
             raw += frame
         return raw
 
@@ -1153,6 +1173,7 @@ class _Handler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "upstreams": upstreams,
+                    "pool_context": pool_context_window(self.config.providers),
                     "auth_mode": _auth_mode_label(self.config),
                     "spend_caps": {
                         "ceiling_usd": self.config.ceiling_usd,
@@ -1216,6 +1237,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._log_request(klass="text", outcome="denied")
             return
         if self.path.rstrip("/") == "/v1/models":
+            if not self.config.expose_models:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "object": "list",
+                        "data": [{"id": "auto", "object": "model", "owned_by": "switchboard"}],
+                    },
+                )
+                self._log_request(klass="text", outcome="ok")
+                return
             data = []
             for provider in self.config.providers:
                 for model in provider.models:
@@ -1231,7 +1262,16 @@ class _Handler(BaseHTTPRequestHandler):
                             "rank": model.rank,
                         }
                     )
-            self._send_json(HTTPStatus.OK, {"object": "list", "data": data})
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "object": "list",
+                    "data": data,
+                    # The largest request size most of the pool can serve;
+                    # per-model truth stays in each entry's context_window.
+                    "pool_context": pool_context_window(self.config.providers),
+                },
+            )
             self._log_request(klass="text", outcome="ok")
             return
         if path == "/dashboard":
@@ -1279,30 +1319,68 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, {"providers": data})
 
     def _handle_api_model_patch(self, provider_name: str, model_name: str) -> None:
-        """PATCH /api/providers/<p>/models/<m>: enable/disable a model.
+        """PATCH /api/providers/<p>/models/<m>: edit a model's routing fields.
 
-        Body: ``{"enabled": bool}``. Persists to the on-disk config file,
-        then reloads the live provider pool so routing reflects the change
-        without a restart.
+        Body: any of ``{"enabled": bool, "context_window": <positive int|null>}``
+        (at least one). ``context_window: null`` clears the declaration, so
+        routing treats the model as unbounded. Every field is validated before
+        anything is written, then the edit is persisted to the on-disk config
+        and the live provider pool reloads so routing reflects it without a
+        restart.
         """
         try:
             payload = _read_json_body(self)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
-        if not isinstance(payload, dict) or "enabled" not in payload:
+        editable = {"enabled", "context_window"}
+        if not isinstance(payload, dict) or not editable & set(payload):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                _json_error('body must include "enabled": true|false', "invalid_request_error"),
+                _json_error(
+                    'body must include "enabled": true|false and/or '
+                    '"context_window": <positive int|null>',
+                    "invalid_request_error",
+                ),
             )
             return
-        enabled = payload["enabled"]
-        if not isinstance(enabled, bool):
+        unknown = set(payload) - editable
+        if unknown:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                _json_error('"enabled" must be a boolean', "invalid_request_error"),
+                _json_error(
+                    f"unknown field(s) {sorted(unknown)}; editable: {sorted(editable)}",
+                    "invalid_request_error",
+                ),
             )
             return
+        enabled: bool | None = None
+        if "enabled" in payload:
+            raw_enabled = payload.get("enabled")
+            if not isinstance(raw_enabled, bool):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    _json_error('"enabled" must be a boolean', "invalid_request_error"),
+                )
+                return
+            enabled = raw_enabled
+        context_window: int | None = None
+        if "context_window" in payload:
+            raw_context = payload.get("context_window")
+            if raw_context is not None and (
+                not isinstance(raw_context, int)
+                or isinstance(raw_context, bool)
+                or raw_context <= 0
+            ):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    _json_error(
+                        '"context_window" must be a positive integer or null',
+                        "invalid_request_error",
+                    ),
+                )
+                return
+            context_window = raw_context
         if not self.config.config_path:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -1313,7 +1391,12 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            set_model_enabled(self.config.config_path, provider_name, model_name, enabled)
+            if enabled is not None:
+                set_model_enabled(self.config.config_path, provider_name, model_name, enabled)
+            if "context_window" in payload:
+                set_model_context_window(
+                    self.config.config_path, provider_name, model_name, context_window
+                )
         except ValidationError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
@@ -1323,15 +1406,12 @@ class _Handler(BaseHTTPRequestHandler):
         except ValidationError as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, _json_error(str(exc), "server_error"))
             return
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": True,
-                "provider": provider_name,
-                "model": model_name,
-                "enabled": enabled,
-            },
-        )
+        applied: dict[str, Any] = {"ok": True, "provider": provider_name, "model": model_name}
+        if "enabled" in payload:
+            applied["enabled"] = enabled
+        if "context_window" in payload:
+            applied["context_window"] = context_window
+        self._send_json(HTTPStatus.OK, applied)
 
     def _reload_providers(self) -> None:
         """Re-parse providers from the config file and swap the live pool."""
@@ -1708,6 +1788,18 @@ class _Handler(BaseHTTPRequestHandler):
                             tokens_out=tokens_out,
                         )
                     except Exception as exc:
+                        if isinstance(exc, _SSEClientDisconnect):
+                            self._log_request(
+                                klass=klass,
+                                outcome="client_disconnect",
+                                chosen_provider=chosen_provider,
+                                chosen_model=chosen_model,
+                                spend_usd=projected,
+                                tokens_in=tokens_in,
+                                tokens_out=tokens_out,
+                                stream=True,
+                            )
+                            return
                         # Headers may already be on the wire, so the client
                         # sees a truncated stream. Preserve the read failure
                         # in the route log rather than letting it skip logging.

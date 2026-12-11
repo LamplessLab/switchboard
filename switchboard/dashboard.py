@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from switchboard.availability import BreakerState, breaker_transition
-from switchboard.providers import CAPABILITY_CLASSES, Model, Provider
+from switchboard.providers import CAPABILITY_CLASSES, Model, Provider, pool_context_window
 from switchboard.routing_log import OUTCOMES
 
 LOG_PATH_ENV = "SWITCHBOARD_LOG_FILE"
@@ -195,7 +195,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                         </svg>
                         <span>USAGE SIGNALS</span>
                     </div>
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
                         <div class="space-y-2">
                             <div class="flex items-baseline justify-between">
                                 <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">TODAY · VS CEILING</span>
@@ -219,6 +219,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                             </div>
                             <div id="limit-success-blocks2" class="grid grid-cols-21 gap-[3px] h-4"></div>
                             <div id="limit-success-note" class="text-[11px] font-mono text-neutral-400">ok / total, last 24h</div>
+                        </div>
+                        <div class="space-y-2">
+                            <div class="flex items-baseline justify-between">
+                                <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">POOL CONTEXT</span>
+                                <span id="pool-ctx" class="text-[13px] font-mono font-bold text-[#111111]">__POOL_CTX__</span>
+                            </div>
+                            <div id="pool-ctx-note" class="text-[11px] font-mono text-neutral-400">largest size most of the pool can serve</div>
                         </div>
                     </div>
                 </div>
@@ -357,6 +364,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       setText("spend-today", fmtMoney(data.spend_today));
       setText("spend-note", "CNY estimated · ceiling ¥" + Math.round(CEILING * RATE) + " / 24h");
       setText("auth-mode", data.auth_mode);
+      var poolCtx = data.pool_context || {};
+      setText("pool-ctx", poolCtx.window ? fmtTok(poolCtx.window) : "unbounded");
+      setText("pool-ctx-note", (poolCtx.declared || 0) + "/" + (poolCtx.models || 0) + " models declared");
 
       var series = data.series_24h || [];
       var okCount = 0, allCount = 0;
@@ -889,7 +899,8 @@ def build_dashboard_data(
         if requests:
             avg_latency_ms = sum(record.latency_ms for record in group) / requests
             ok_count = sum(1 for record in group if record.outcome == "ok")
-            success_rate = ok_count / requests
+            measured = sum(1 for record in group if record.outcome != "client_disconnect")
+            success_rate = ok_count / measured if measured else 0.0
         else:
             avg_latency_ms = 0.0
             success_rate = 0.0
@@ -943,8 +954,11 @@ def build_dashboard_data(
                 "avg_latency_ms": (sum(record.latency_ms for record in group) / len(group))
                 if group
                 else 0.0,
-                "success_rate": (sum(1 for record in group if record.outcome == "ok") / len(group))
-                if group
+                "success_rate": (
+                    sum(1 for record in group if record.outcome == "ok")
+                    / sum(1 for record in group if record.outcome != "client_disconnect")
+                )
+                if any(record.outcome != "client_disconnect" for record in group)
                 else 0.0,
             }
         )
@@ -958,8 +972,11 @@ def build_dashboard_data(
                 "avg_latency_ms": (sum(record.latency_ms for record in group) / len(group))
                 if group
                 else 0.0,
-                "success_rate": (sum(1 for record in group if record.outcome == "ok") / len(group))
-                if group
+                "success_rate": (
+                    sum(1 for record in group if record.outcome == "ok")
+                    / sum(1 for record in group if record.outcome != "client_disconnect")
+                )
+                if any(record.outcome != "client_disconnect" for record in group)
                 else 0.0,
             }
         )
@@ -1024,6 +1041,7 @@ def build_dashboard_data(
         "all_models": all_models,
         "classes": classes,
         "breakers": breakers,
+        "pool_context": pool_context_window(providers),
         "spend_today": spend_today,
         "currency": "CNY",
         "usd_to_cny": _usd_to_cny(),
@@ -1134,6 +1152,7 @@ def render_dashboard_html(data: Mapping[str, Any], host: str = "") -> str:
     models = data.get("models") or []
     classes = data.get("classes") or []
     breakers = data.get("breakers") or []
+    pool_ctx = data.get("pool_context") or {}
     replacements = {
         "__CSS__": _CSS,
         "__HOST__": escape(host),
@@ -1146,6 +1165,9 @@ def render_dashboard_html(data: Mapping[str, Any], host: str = "") -> str:
         "__BREAKERS_ROWS__": "\n".join(_breaker_rows(breakers)),
         "__SPEND__": f"{float(data.get('spend_today', 0.0)):.4f}",
         "__AUTH_MODE__": str(data.get("auth_mode", "")),
+        "__POOL_CTX__": _fmt_tok(int(pool_ctx["window"]))
+        if pool_ctx.get("window")
+        else "unbounded",
         "__DATA__": json.dumps(data),
     }
     html = _HTML_TEMPLATE

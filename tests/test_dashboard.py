@@ -342,6 +342,8 @@ def test_render_dashboard_html_contract() -> None:
     assert '"all_models"' in html
     assert 'id="spend-today">0.0300<' in html
     assert 'id="auth-mode">bearer<' in html
+    assert 'id="pool-ctx"' in html
+    assert '"pool_context"' in html
     # Hourly time series drives the overview bar charts.
     assert '"series_24h"' in html
     assert 24 <= len(data["series_24h"]) <= 25

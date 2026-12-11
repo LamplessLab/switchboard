@@ -114,7 +114,17 @@ def _start_server(env: dict[str, str] | None, transport: FakeTransport):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host, port = server.server_address
+    # Keep the serving thread reachable so callers can fully quiesce it before
+    # pytest restores monkeypatched module state.
+    server._test_thread = thread
     return server, f"http://{host}:{port}"
+
+
+def _stop_server(server) -> None:
+    """Stop the listener and wait for both serving and request threads."""
+    server.shutdown()
+    server.server_close()
+    server._test_thread.join()
 
 
 def _request(
@@ -168,8 +178,7 @@ def test_request_id_unique_and_returned_in_header(monkeypatch: pytest.MonkeyPatc
         for record, rid in zip(records, ids, strict=True):
             assert record["request_id"] == rid
     finally:
-        server.shutdown()
-        server.server_close()
+        _stop_server(server)
 
 
 def test_log_line_json_format(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,8 +212,7 @@ def test_log_line_json_format(monkeypatch: pytest.MonkeyPatch) -> None:
         assert record["outcome"] == "ok"
         assert headers.get("X-Request-ID") == record["request_id"]
     finally:
-        server.shutdown()
-        server.server_close()
+        _stop_server(server)
 
 
 def test_no_secrets_leak_into_log_lines(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,8 +245,7 @@ def test_no_secrets_leak_into_log_lines(monkeypatch: pytest.MonkeyPatch) -> None
             assert "sk-" not in line
         assert transport.calls, "upstream must have been called for the authorized request"
     finally:
-        server.shutdown()
-        server.server_close()
+        _stop_server(server)
 
 
 def test_stream_read_error_class_and_body_are_logged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,8 +295,7 @@ def test_stream_read_error_class_and_body_are_logged(monkeypatch: pytest.MonkeyP
         assert "upstream stream truncated" in error_body["message"]
         assert "partial upstream response" in error_body["response_body"]
     finally:
-        server.shutdown()
-        server.server_close()
+        _stop_server(server)
 
 
 def test_logger_works_regardless_of_auth_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,8 +322,7 @@ def test_logger_works_regardless_of_auth_failure(monkeypatch: pytest.MonkeyPatch
         assert record["spend_usd"] == 0.0
         assert transport.calls == [], "no upstream call without auth"
     finally:
-        server.shutdown()
-        server.server_close()
+        _stop_server(server)
 
 
 def test_begin_request_mints_uuid4_and_latency() -> None:
@@ -333,6 +338,22 @@ def test_begin_request_mints_uuid4_and_latency() -> None:
     assert record["outcome"] == "ok"
     assert record["latency_ms"] >= 0
     assert set(record) == RECORD_KEYS
+
+
+def test_client_disconnect_is_a_loggable_non_error_outcome() -> None:
+    lines: list[str] = []
+    logger = RequestLogger(sink=lines.append)
+    logger.emit(
+        logger.begin_request(),
+        klass="text",
+        outcome="client_disconnect",
+        upstream_status=502,
+        error_body="ignored",
+    )
+    record = json.loads(lines[0])
+    assert record["outcome"] == "client_disconnect"
+    assert "upstream_status" not in record
+    assert "error_body" not in record
 
 
 def test_emit_rejects_bad_vocabulary() -> None:

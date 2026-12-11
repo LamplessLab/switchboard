@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import plistlib
 from typing import Any
 
 import pytest
 
 from scripts.decider_health import main as health_main
-from switchboard.decider import DEFAULT_MODEL
+from scripts.decider_probe_launchd import LABEL, render_plist
+from switchboard.decider import DECISION_QUESTIONS, DECISIONS_URL, DEFAULT_MODEL
 from switchboard.decider_probe import (
-    COMPLETIONS_URL,
     classify_status,
     configured_model,
     probe,
@@ -21,7 +22,7 @@ from switchboard.scripts.probe_decider_model import main as cron_main
 
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [(200, "ok"), (204, "ok"), (402, "402"), (400, "other"), (500, "other")],
+    [(200, "ok"), (204, "other"), (402, "402"), (400, "other"), (500, "other")],
 )
 def test_classify_status(status: int, expected: str) -> None:
     assert classify_status(status) == expected
@@ -35,9 +36,13 @@ def test_probe_sends_one_token_request_and_classifies_response() -> None:
         return 200
 
     assert probe("test-key", transport=transport) == "ok"
-    assert seen["url"] == COMPLETIONS_URL
+    assert seen["url"] == DECISIONS_URL
     assert seen["headers"]["Authorization"] == "Bearer test-key"
-    assert seen["body"]["max_tokens"] == 1
+    assert seen["body"] == {
+        "model": DEFAULT_MODEL,
+        "state": {"request_class": "text", "message_length": 4, "capabilities": []},
+        "questions": DECISION_QUESTIONS,
+    }
 
 
 def test_probe_maps_transport_errors_and_missing_key_to_other() -> None:
@@ -129,3 +134,13 @@ def test_configured_model_falls_back_to_legacy_flat_key(tmp_path: Any) -> None:
     path.write_text("decider_model: legacy/model\n")
 
     assert configured_model(path) == ("legacy/model", "openrouter", True)
+
+
+def test_decider_probe_launchd_plist_schedule_and_paths(tmp_path: Any) -> None:
+    payload = plistlib.loads(render_plist(tmp_path))
+    hosted = tmp_path / "switchboard-hosted"
+    assert payload["Label"] == LABEL
+    assert payload["ProgramArguments"] == ["/bin/bash", str(hosted / "decider_probe_wrapper.sh")]
+    assert payload["StartCalendarInterval"] == {"Weekday": 1, "Hour": 3, "Minute": 40}
+    assert payload["StandardOutPath"] == str(hosted / "decider_probe.log")
+    assert payload["StandardErrorPath"] == str(hosted / "decider_probe.log")
