@@ -225,12 +225,18 @@ Known-good headless invocations (each verified through the proxy):
 - name: opencode
   command: ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", "{prompt}"]
 - name: kilo
-  command: ["kilo", "run", "{prompt}"]
+  command: ["kilo", "run", "-m", "kilo/nvidia/nemotron-3.5-lightning:free", "{prompt}"]
 - name: cmdc            # command-code
   command: ["cmdc", "-p", "--skip-onboarding", "--plan", "{prompt}"]
 - name: cline           # needs a configured profile; see below
-  command: ["cline", "--data-dir", "/abs/profile/data", "--config", "/abs/profile", "-p", "{prompt}"]
+  command: ["cline", "--data-dir", "/abs/profile/data", "--config", "/abs/profile", "-m", "deepseek/deepseek-v4.1-flash", "-p", "{prompt}"]
 ```
+
+Pick a fast free model with `-m` where the CLI offers one: the default
+`kilo-auto/free` takes ~65 s per request while `nemotron-3.5-lightning:free`
+takes ~16 s, and a reasoning model can print its thinking to stdout. Free
+quotas are per account and run out (`opencode` then answers "Free usage
+limit reached"); switch models or point the CLI at another provider.
 
 `cline` keeps its login and model in a profile directory; point it at one
 with `cline --data-dir DIR/data --config DIR auth -p openai -k KEY -m MODEL
