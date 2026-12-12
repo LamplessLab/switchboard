@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -315,7 +316,11 @@ def test_logger_works_regardless_of_auth_failure(monkeypatch: pytest.MonkeyPatch
         assert status == 401
         rid = headers.get("X-Request-ID")
         assert rid, "the 401 response must also carry X-Request-ID"
+        deadline = time.monotonic() + 2.0
         records = _parse_lines(lines)
+        while not records and time.monotonic() < deadline:
+            time.sleep(0.01)
+            records = _parse_lines(lines)
         assert len(records) == 1, "an auth failure must still leave a log record"
         record = records[0]
         assert record["request_id"] == rid
