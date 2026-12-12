@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `e2e/real_cli_smoke.py`: opt-in smoke test that drives installed agent
   CLIs (codebuddy, opencode, kilo, cline, cmdc) through the exec provider;
   every preset in it is verified end to end.
+- `switchboard sync-free`: keeps the free tier stocked. It asks each provider
+  for its current lineup (`GET /models` for HTTP providers, `models_command`
+  for exec ones), adds listed free ids as `cost_tier: free` models, and
+  reports configured models that vanished (`--write` applies,
+  `--disable-missing` parks the gone ones). Per-model `cost_tier` overrides
+  the provider's tier, so one CLI can serve both free and paid ids.
 
 ## [0.1.0] - 2026-12-11
 

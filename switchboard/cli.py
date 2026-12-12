@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import shlex
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -25,11 +26,18 @@ from .capabilities import DEFAULT_OUT as CAPABILITIES_OUT
 from .capabilities import DEFAULT_PROBE as CAPABILITIES_PROBE
 from .configfile import (
     add_provider,
+    apply_free_models,
     read_doc,
     remove_model,
     remove_provider,
     set_model_context_window,
     set_model_enabled,
+)
+from .free_models import (
+    http_model_ids,
+    is_free_model,
+    parse_model_listing,
+    plan_sync,
 )
 from .price_source import (
     DEFAULT_FX_PATH,
@@ -42,7 +50,14 @@ from .price_source import (
 )
 from .prices import DEFAULT_SHEET
 from .probe import DEFAULT_CONFIG, DEFAULT_OUT, MAX_ENDPOINTS, summarize
-from .providers import KIND_EXEC, KINDS, ValidationError
+from .providers import (
+    KIND_EXEC,
+    KINDS,
+    Provider,
+    ValidationError,
+    parse_providers,
+    substitute_env,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -113,6 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
         "is piped to stdin when {prompt} is absent",
     )
     add.add_argument("--cost-tier", default="free", choices=["free", "cheap", "mid", "premium"])
+    add.add_argument(
+        "--models-command",
+        help="exec kind: argv that lists the CLI's models (for `sync-free`), e.g. 'kilo models'",
+    )
     add.add_argument("--key-env")
     add.add_argument(
         "--models",
@@ -156,6 +175,27 @@ def build_parser() -> argparse.ArgumentParser:
     ctx.add_argument("--config", default="switchboard.yaml")
     ctx.add_argument("--human", action="store_true")
     ctx.set_defaults(func=_cmd_context)
+
+    sync = sub.add_parser(
+        "sync-free",
+        help="keep free models in step with what providers and CLIs list",
+    )
+    sync.add_argument("--config", default="switchboard.yaml")
+    sync.add_argument("--provider", action="append", help="only this provider (repeatable)")
+    sync.add_argument("--write", action="store_true", help="apply the plan (default: dry run)")
+    sync.add_argument(
+        "--disable-missing",
+        action="store_true",
+        help="with --write: disable configured models the listing no longer has",
+    )
+    sync.add_argument("--timeout", type=float, default=30.0, help="seconds per listing command")
+    sync.add_argument(
+        "--all",
+        action="store_true",
+        help="treat every listed model as free (for wholly-free upstreams)",
+    )
+    sync.add_argument("--human", action="store_true")
+    sync.set_defaults(func=_cmd_sync_free)
 
     keys = sub.add_parser("keys", help="manage per-user API keys (auth.mode: keys)")
     keys_sub = keys.add_subparsers(dest="keys_cmd", required=True)
@@ -304,6 +344,7 @@ def _registry_doc(config: Path) -> dict[str, Any]:
                 "context_window": mm.get("context_window"),
                 "rank": mm.get("rank", 0),
                 "enabled": mm.get("enabled", True),
+                "cost_tier": mm.get("cost_tier"),
             }
             for mm in prov.get("models") or []
             if isinstance(mm, dict)
@@ -315,6 +356,7 @@ def _registry_doc(config: Path) -> dict[str, Any]:
                 "base_url": prov.get("base_url"),
                 "cost_tier": prov.get("cost_tier"),
                 "key_env": prov.get("key_env"),
+                "models_command": prov.get("models_command"),
                 "models": models,
             }
         )
@@ -351,9 +393,13 @@ def _cmd_add(args: argparse.Namespace) -> int:
         if args.base_url:
             raise ValidationError("add: exec providers take --command, not --base-url")
         provider["command"] = shlex.split(args.command)
+        if args.models_command:
+            provider["models_command"] = shlex.split(args.models_command)
     else:
         if not args.base_url:
             raise ValidationError("add: --base-url is required")
+        if args.models_command:
+            raise ValidationError("add: --models-command only applies to kind exec")
         provider["base_url"] = args.base_url
     if args.key_env:
         provider["key_env"] = args.key_env
@@ -432,6 +478,108 @@ def _cmd_context(args: argparse.Namespace) -> int:
         },
         args.human,
     )
+    return 0
+
+
+def _collect_listings(
+    providers: list[Provider], timeout: float, include_all: bool = False
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Free model ids each provider currently lists, plus per-provider errors.
+
+    An exec provider lists models by running its ``models_command``; an HTTP
+    provider asks ``GET /models``. Both are filtered to free ids (ids marked
+    free in their name, or every id with ``include_all`` for a wholly-free
+    upstream). A provider that cannot list is reported, never guessed.
+    """
+    listings: dict[str, list[str]] = {}
+    errors: dict[str, str] = {}
+    for provider in providers:
+        try:
+            if provider.kind == KIND_EXEC:
+                if not provider.models_command:
+                    continue
+                proc = subprocess.run(  # noqa: S603 - argv only, no shell
+                    list(provider.models_command),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    detail = (proc.stderr or proc.stdout).strip()[-300:]
+                    errors[provider.name] = f"models_command exited {proc.returncode}: {detail}"
+                    continue
+                ids = parse_model_listing(proc.stdout)
+            else:
+                assert provider.base_url is not None
+                ids = http_model_ids(provider.base_url, provider.resolve_key(), timeout)
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            errors[provider.name] = str(exc)[:300]
+            continue
+        listings[provider.name] = [
+            model_id for model_id in ids if include_all or is_free_model(model_id)
+        ]
+    return listings, errors
+
+
+def _cmd_sync_free(args: argparse.Namespace) -> int:
+    config = Path(args.config)
+    doc = read_doc(config)
+    raw_providers = substitute_env(doc.get("providers") or [], os.environ)
+    providers = parse_providers({"providers": raw_providers})
+    if args.provider:
+        wanted = set(args.provider)
+        unknown = sorted(wanted - {provider.name for provider in providers})
+        if unknown:
+            raise ValidationError(f"unknown provider(s) {unknown}")
+        providers = [provider for provider in providers if provider.name in wanted]
+
+    listings, errors = _collect_listings(providers, args.timeout, include_all=args.all)
+    plans = plan_sync(providers, listings)
+    counts = {"added": 0, "disabled": 0}
+    if args.write and plans:
+        counts = apply_free_models(config, plans, disable_missing=args.disable_missing)
+    add_total = sum(len(plan.add) for plan in plans)
+    missing_total = sum(len(plan.missing) for plan in plans)
+
+    if not args.human:
+        _print(
+            {
+                "config": str(config),
+                "dry_run": not args.write,
+                "providers": [
+                    {
+                        "provider": plan.provider,
+                        "free_listed": len(listings[plan.provider]),
+                        "add": list(plan.add),
+                        "missing": list(plan.missing),
+                        "disabled": list(plan.disabled),
+                    }
+                    for plan in plans
+                ],
+                "errors": errors,
+                "summary": {"add": add_total, "missing": missing_total, **counts},
+            }
+        )
+        return 0
+
+    for plan in plans:
+        print(f"[{plan.provider}] {len(listings[plan.provider])} free listed")
+        for name in plan.add:
+            print(f"  + {name}")
+        for name in plan.missing:
+            print(f"  - {name} (missing)")
+        for name in plan.disabled:
+            print(f"  ~ {name} (missing, already disabled)")
+    for name, reason in errors.items():
+        print(f"[{name}] error: {reason}", file=sys.stderr)
+    if not plans and not errors:
+        print("no provider lists models (add models_command to an exec provider)")
+    print(f"{add_total} to add, {missing_total} missing")
+    if args.write:
+        print(f"written: {counts['added']} added, {counts['disabled']} disabled -> {config}")
+    else:
+        print("dry run: pass --write to apply")
     return 0
 
 
@@ -558,6 +706,8 @@ def main(argv: list[str] | None = None, *, fetch: FetchFn | None = None) -> int:
             return _cmd_disable(args)
         if args.cmd == "context":
             return _cmd_context(args)
+        if args.cmd == "sync-free":
+            return _cmd_sync_free(args)
         if args.cmd == "keys":
             if args.keys_cmd == "issue":
                 return _cmd_keys_issue(args)

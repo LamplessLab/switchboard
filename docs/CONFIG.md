@@ -135,6 +135,7 @@ not decide routing; capability fit, cost tier, and availability do.
 | `cost_tier` | string | yes | Routing tier: `free`, `cheap`, `mid`, or `premium` (cheapest first). |
 | `key_env` | string or null | no | Name of an environment variable holding this upstream's key. The value itself never enters the config. |
 | `api_key` | string or null | no | Inline key, usually a `${NAME}` reference. Resolved at load time. |
+| `models_command` | list of strings | no | `exec` kind only: argv that prints the CLI's current model lineup (for `switchboard sync-free`). |
 
 Rules the loader enforces:
 
@@ -253,7 +254,40 @@ installed and logged in; it is opt-in and not part of CI.
 
 ```bash
 switchboard add cline --kind exec --cost-tier free \
-  --command 'cline -p {prompt}' --models cline-default,text,default
+  --command 'cline -p {prompt}' --models-command 'cline models' \
+  --models cline-default,text,default
+```
+
+### Keeping free models fresh (`sync-free`)
+
+Free lineups rotate and free quotas run out. `sync-free` asks each provider
+what it currently lists, keeps the free ids, and diffs them against the pool:
+
+```bash
+switchboard sync-free --config switchboard.yaml            # dry run (default)
+switchboard sync-free --config switchboard.yaml --write    # apply
+switchboard sync-free --config switchboard.yaml --write --disable-missing
+switchboard sync-free --config switchboard.yaml --all      # wholly-free upstream, e.g. Ollama
+switchboard sync-free --provider kilo --human              # one provider, readable
+```
+
+- HTTP providers are asked at `GET /models` (keyed ones with their key).
+- Exec providers are asked by running `models_command`.
+- Only ids that look free (`...:free`, `...-free`, `.../free`) are kept; `--all`
+  keeps every listed id instead, for an upstream that is free as a whole.
+- A listed id that the pool lacks is added as a chat model with
+  `cost_tier: free`, so a mixed CLI still routes it as free.
+- A configured enabled model that is no longer listed is reported; with
+  `--write --disable-missing` it is disabled (never deleted).
+- The mutated config is validated against the provider schema before it is
+  written, so a bad plan leaves the file untouched.
+- Providers that cannot list (no `models_command`, HTTP error, timeout) are
+  reported per provider and skipped, never guessed.
+
+Run it from cron if you want the pool maintained automatically:
+
+```
+17 * * * * cd /path/to/switchboard && .venv/bin/switchboard sync-free --write --disable-missing
 ```
 
 ### `models`
@@ -264,6 +298,7 @@ switchboard add cline --kind exec --cost-tier free \
 | `capabilities` | list | no | Capability classes this model can serve. Defaults to `[default]`. Must be non-empty. |
 | `context_window` | int | no | Max input+output tokens the model accepts. When set, requests larger than the window are routed to models that fit (falling back to all models if none fit). |
 | `rank` | int | no | Operator-set capability score (higher = more capable, default 0). Within a cost tier, routing tries the highest-ranked model first, so the most capable free model is preferred and a small specialist (e.g. NVIDIA Bolt) acts as the last-resort free fallback. |
+| `cost_tier` | string | no | Overrides the provider's tier for this model only: `free`, `cheap`, `mid`, or `premium`. Useful when one CLI or endpoint serves both free and paid ids. |
 
 `capabilities` drives capability routing. A model is eligible for a request only
 when its set is a **superset** of the requested class, so a vision model can
@@ -406,11 +441,13 @@ providers[].models
 providers[].cost_tier
 providers[].key_env
 providers[].api_key
+providers[].models_command
 providers[].models[].name
 providers[].models[].capabilities
 providers[].models[].context_window
 providers[].models[].rank
 providers[].models[].enabled
+providers[].models[].cost_tier
 auth
 auth.mode
 auth.keys_file

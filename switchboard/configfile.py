@@ -164,3 +164,21 @@ def set_model_context_window(
         m["context_window"] = context_window
     _validate_providers(doc)
     write_doc(path, doc)
+
+
+def apply_free_models(
+    path: Path | str, plans: list[Any], disable_missing: bool = False
+) -> dict[str, int]:
+    """Apply a free-model sync plan to the config and persist it.
+
+    ``plans`` are ``switchboard.free_models.ProviderPlan`` entries; the
+    mutated document is validated against the provider schema before it is
+    written, so a bad plan leaves the file untouched.
+    """
+    from switchboard.free_models import apply_sync
+
+    doc = read_doc(path)
+    counts = apply_sync(doc, plans, disable_missing=disable_missing)
+    _validate_providers(doc)
+    write_doc(path, doc)
+    return counts

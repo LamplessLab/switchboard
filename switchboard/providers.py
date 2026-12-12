@@ -43,9 +43,21 @@ CAPABILITY_CLASSES = frozenset({"text", "vision", "long", "fast", "default"})
 COST_TIERS = ("free", "cheap", "mid", "premium")
 
 _PROVIDER_FIELDS = frozenset(
-    {"name", "kind", "base_url", "command", "models", "cost_tier", "key_env", "api_key"}
+    {
+        "name",
+        "kind",
+        "base_url",
+        "command",
+        "models_command",
+        "models",
+        "cost_tier",
+        "key_env",
+        "api_key",
+    }
 )
-_MODEL_FIELDS = frozenset({"name", "capabilities", "context_window", "rank", "enabled"})
+_MODEL_FIELDS = frozenset(
+    {"name", "capabilities", "context_window", "rank", "enabled", "cost_tier"}
+)
 # base_url (HTTP kinds) and command (exec kind) are required conditionally;
 # _parse_provider checks the combination.
 _BASE_PROVIDER_FIELDS = frozenset({"name", "kind", "models", "cost_tier"})
@@ -111,6 +123,10 @@ class Model:
     # listing, but remains visible (with its on/off state) to the management
     # API and dashboard so operators can re-enable it.
     enabled: bool = True
+    # Per-model cost tier overriding the provider's. A provider that serves
+    # both paid and free models (a CLI whose lineup mixes :free ids with paid
+    # ones) declares one tier per model so routing can prefer the free ones.
+    cost_tier: str | None = None
 
     def __post_init__(self) -> None:
         if not _is_str(self.name):
@@ -145,6 +161,11 @@ class Model:
             raise ValidationError(
                 f"model {self.name!r}: enabled must be a boolean, got {self.enabled!r}"
             )
+        if self.cost_tier is not None and self.cost_tier not in COST_TIERS:
+            raise ValidationError(
+                f"model {self.name!r}: cost_tier must be one of {list(COST_TIERS)} "
+                f"or null, got {self.cost_tier!r}"
+            )
 
     def has(self, capability: str) -> bool:
         """True when this model can serve a request in ``capability``."""
@@ -171,6 +192,9 @@ class Provider:
     # substituted; when no element carries ``{prompt}`` the prompt is piped
     # to stdin instead.
     command: tuple[str, ...] | None = None
+    # exec kind only: argv that prints the CLI's model lineup, one per line.
+    # ``switchboard sync-free`` runs it to keep the free models current.
+    models_command: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -193,6 +217,20 @@ class Provider:
                 raise ValidationError(
                     f"provider {self.name!r}: exec providers take 'command', not 'base_url'"
                 )
+            if self.models_command is not None and (
+                not isinstance(self.models_command, tuple) or not self.models_command
+            ):
+                raise ValidationError(
+                    f"provider {self.name!r}: 'models_command' must be a non-empty argv list"
+                )
+            if self.models_command is not None and (
+                not all(isinstance(part, str) for part in self.models_command)
+                or not self.models_command[0]
+            ):
+                raise ValidationError(
+                    f"provider {self.name!r}: 'models_command' must be argv strings "
+                    "starting with the binary"
+                )
             if self.key_env is not None or self.api_key is not None:
                 raise ValidationError(f"provider {self.name!r}: exec providers do not use API keys")
         else:
@@ -203,6 +241,10 @@ class Provider:
             if self.command is not None:
                 raise ValidationError(
                     f"provider {self.name!r}: 'command' is only valid for kind 'exec'"
+                )
+            if self.models_command is not None:
+                raise ValidationError(
+                    f"provider {self.name!r}: 'models_command' is only valid for kind 'exec'"
                 )
         if not isinstance(self.models, tuple) or not self.models:
             raise ValidationError(f"provider {self.name!r}: models must be a non-empty list")
@@ -230,6 +272,10 @@ class Provider:
             if model.name == name:
                 return model
         return None
+
+    def tier_of(self, model: Model) -> str:
+        """The cost tier routing uses for ``model``: its own, else the provider's."""
+        return model.cost_tier or self.cost_tier
 
     def resolve_key(self, env: Mapping[str, str] | None = None) -> str | None:
         """The API key for this provider, or None when unset/unconfigured.
@@ -284,12 +330,18 @@ def _parse_model(raw: object, where: str) -> Model:
     rank_raw = raw.get("rank", 0)
     if not isinstance(rank_raw, int) or isinstance(rank_raw, bool) or rank_raw < 0:
         raise ValidationError(f"{where}: 'rank' must be a non-negative integer, got {rank_raw!r}")
+    tier_raw = raw.get("cost_tier")
+    if tier_raw is not None and tier_raw not in COST_TIERS:
+        raise ValidationError(
+            f"{where}: 'cost_tier' must be one of {list(COST_TIERS)} or null, got {tier_raw!r}"
+        )
     return Model(
         name,
         frozenset(caps),
         context_window=context_window,
         rank=rank_raw,
         enabled=raw.get("enabled", True),
+        cost_tier=tier_raw,
     )
 
 
@@ -337,6 +389,18 @@ def _parse_provider(raw: object, where: str) -> Provider:
                     f"got {part!r}"
                 )
         command = tuple(command_raw)
+    models_command_raw = raw.get("models_command")
+    models_command: tuple[str, ...] | None = None
+    if models_command_raw is not None:
+        if not isinstance(models_command_raw, list) or not models_command_raw:
+            raise ValidationError(f"{where}: 'models_command' must be a non-empty list of strings")
+        for index, part in enumerate(models_command_raw):
+            if not isinstance(part, str) or (index == 0 and not part):
+                raise ValidationError(
+                    f"{where}: 'models_command' must be argv strings starting with the "
+                    f"binary, got {part!r}"
+                )
+        models_command = tuple(models_command_raw)
     cost_tier = raw["cost_tier"]
     if not isinstance(cost_tier, str):
         raise ValidationError(f"{where}: 'cost_tier' must be a string, got {cost_tier!r}")
@@ -367,6 +431,7 @@ def _parse_provider(raw: object, where: str) -> Provider:
         key_env=key_env,
         api_key=api_key,
         command=command,
+        models_command=models_command,
     )
 
 

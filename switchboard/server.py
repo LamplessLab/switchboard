@@ -376,7 +376,7 @@ def _provider_for_model(providers: Sequence[Provider], model_name: str) -> Candi
     for provider in providers:
         model = provider.model(model_name)
         if model is not None:
-            return Candidate(provider=provider.name, cost_tier=provider.cost_tier, model=model)
+            return Candidate(provider=provider.name, cost_tier=provider.tier_of(model), model=model)
     return None
 
 

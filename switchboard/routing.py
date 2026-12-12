@@ -111,7 +111,7 @@ def rank_candidates(providers: Iterable[Provider], required: frozenset[str]) -> 
     the same order.
     """
     candidates = [
-        Candidate(provider=provider.name, cost_tier=provider.cost_tier, model=model)
+        Candidate(provider=provider.name, cost_tier=provider.tier_of(model), model=model)
         for provider in providers
         for model in provider.models
         if model.enabled and _satisfies(model, required)
