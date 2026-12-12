@@ -149,6 +149,28 @@ Rules the loader enforces:
   such as Ollama; a remote upstream that needs a key will answer `401` and the
   proxy passes that upstream error through.
 
+### Local proxies and CLI wrappers
+
+A coding CLI or agent that already speaks OpenAI over a local port is a
+provider like any other: point `base_url` at it. This covers model servers
+(vLLM, LM Studio, llama.cpp) and proxies that reuse a CLI's login session
+instead of an API key:
+
+```yaml
+providers:
+  - name: local-proxy
+    kind: local
+    base_url: http://127.0.0.1:8787/v1
+    api_key: local   # the proxy ignores it; the client still sends one
+    cost_tier: free
+    models:
+      - name: some-model
+        capabilities: [text, default]
+```
+
+Models are always listed explicitly: switchboard does not discover an
+upstream's model catalog. Copy the ids from the proxy's `/v1/models`.
+
 ### `models`
 
 | Field | Type | Required | Meaning |
