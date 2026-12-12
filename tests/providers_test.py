@@ -233,8 +233,55 @@ def test_no_secret_in_provider_attrs_or_repr() -> None:
     assert provider.key_env == "DEEPSEEK_API_KEY"
 
 
+EXEC = {
+    "name": "cline",
+    "kind": "exec",
+    "command": ["cline", "-p", "{prompt}"],
+    "models": [{"name": "cline-default", "capabilities": ["text"]}],
+    "cost_tier": "free",
+}
+
+
+def test_exec_provider_round_trips() -> None:
+    (provider,) = _one(EXEC)
+    assert provider.kind == "exec"
+    assert provider.base_url is None
+    assert provider.command == ("cline", "-p", "{prompt}")
+    assert provider.key_env is None
+
+
+def test_exec_provider_requires_command() -> None:
+    record = copy.deepcopy(EXEC)
+    del record["command"]
+    with pytest.raises(ValidationError, match=r"missing required field\(s\) \['command'\]"):
+        _one(record)
+
+
+def test_exec_provider_rejects_base_url_and_keys() -> None:
+    with pytest.raises(ValidationError, match="not 'base_url'"):
+        _one(dict(EXEC, base_url="http://127.0.0.1:1/v1"))
+    with pytest.raises(ValidationError, match="do not use API keys"):
+        _one(dict(EXEC, key_env="CLINE_KEY"))
+
+
+def test_exec_provider_rejects_a_malformed_command() -> None:
+    for bad in ("cline -p", [], [""], [1, "x"], ["cline", 1]):
+        with pytest.raises(ValidationError, match="'command'"):
+            _one(dict(EXEC, command=bad))
+
+
+def test_exec_provider_allows_an_empty_flag_value() -> None:
+    (provider,) = _one(dict(EXEC, command=["codebuddy", "-p", "--tools", "", "{prompt}"]))
+    assert provider.command == ("codebuddy", "-p", "--tools", "", "{prompt}")
+
+
+def test_http_provider_rejects_a_command() -> None:
+    with pytest.raises(ValidationError, match="only valid for kind 'exec'"):
+        _one(dict(VALID, command=["cline"]))
+
+
 def test_fixed_vocabularies_are_small_and_closed() -> None:
-    assert {"local", "remote"} == KINDS
+    assert {"local", "remote", "exec"} == KINDS
     assert "vision" in CAPABILITY_CLASSES and "default" in CAPABILITY_CLASSES
     assert COST_TIERS[0] == "free"
     with pytest.raises(ValidationError):

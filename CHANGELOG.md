@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `kind: exec` providers: a local CLI agent (cline, opencode, kilo, codebuddy,
+  command-code, ...) served as an upstream. `command` is an argv template with
+  `{prompt}`/`{model}` substitution (prompt goes to stdin when `{prompt}` is
+  absent); stdout becomes the reply, ANSI escapes stripped. Fail-closed on
+  missing binary, non-zero exit, timeout, or empty output; `stream: true` gets
+  a synthesized SSE body. `switchboard add --kind exec --command '...'` writes
+  the config, and `docs/CONFIG.md` documents the contract.
+- `e2e/real_cli_smoke.py`: opt-in smoke test that drives installed agent
+  CLIs (codebuddy, opencode, kilo, cline, cmdc) through the exec provider;
+  every preset in it is verified end to end.
+
 ## [0.1.0] - 2026-12-11
 
 First usable release.

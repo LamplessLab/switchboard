@@ -29,7 +29,10 @@ import yaml
 
 KIND_LOCAL = "local"
 KIND_REMOTE = "remote"
-KINDS = frozenset({KIND_LOCAL, KIND_REMOTE})
+# A local CLI agent run as a subprocess (see exec_upstream.py): no HTTP
+# endpoint, so it carries ``command`` instead of ``base_url``.
+KIND_EXEC = "exec"
+KINDS = frozenset({KIND_LOCAL, KIND_REMOTE, KIND_EXEC})
 
 # The capability classes a model may declare. Fixed set: routing matches
 # requirements against these names, so an unknown class is a config bug.
@@ -40,10 +43,12 @@ CAPABILITY_CLASSES = frozenset({"text", "vision", "long", "fast", "default"})
 COST_TIERS = ("free", "cheap", "mid", "premium")
 
 _PROVIDER_FIELDS = frozenset(
-    {"name", "kind", "base_url", "models", "cost_tier", "key_env", "api_key"}
+    {"name", "kind", "base_url", "command", "models", "cost_tier", "key_env", "api_key"}
 )
 _MODEL_FIELDS = frozenset({"name", "capabilities", "context_window", "rank", "enabled"})
-_REQUIRED_PROVIDER_FIELDS = _PROVIDER_FIELDS - {"key_env", "api_key"}
+# base_url (HTTP kinds) and command (exec kind) are required conditionally;
+# _parse_provider checks the combination.
+_BASE_PROVIDER_FIELDS = frozenset({"name", "kind", "models", "cost_tier"})
 
 
 class ValidationError(ValueError):
@@ -157,11 +162,15 @@ class Provider:
 
     name: str
     kind: str
-    base_url: str
+    base_url: str | None
     models: tuple[Model, ...]
     cost_tier: str
     key_env: str | None = None
     api_key: str | None = field(default=None, repr=False, compare=False)
+    # exec kind only: argv template. ``{prompt}`` (and ``{model}``) are
+    # substituted; when no element carries ``{prompt}`` the prompt is piped
+    # to stdin instead.
+    command: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -170,8 +179,31 @@ class Provider:
             raise ValidationError(
                 f"provider {self.name!r}: kind must be one of {sorted(KINDS)}, got {self.kind!r}"
             )
-        if not isinstance(self.base_url, str) or not self.base_url.strip():
-            raise ValidationError(f"provider {self.name!r}: base_url must be a non-empty string")
+        if self.kind == KIND_EXEC:
+            if not isinstance(self.command, tuple) or not self.command:
+                raise ValidationError(
+                    f"provider {self.name!r}: exec providers require a non-empty 'command'"
+                )
+            if not all(isinstance(part, str) for part in self.command) or not self.command[0]:
+                raise ValidationError(
+                    f"provider {self.name!r}: 'command' must be argv strings starting "
+                    "with the binary"
+                )
+            if self.base_url is not None:
+                raise ValidationError(
+                    f"provider {self.name!r}: exec providers take 'command', not 'base_url'"
+                )
+            if self.key_env is not None or self.api_key is not None:
+                raise ValidationError(f"provider {self.name!r}: exec providers do not use API keys")
+        else:
+            if not isinstance(self.base_url, str) or not self.base_url.strip():
+                raise ValidationError(
+                    f"provider {self.name!r}: base_url must be a non-empty string"
+                )
+            if self.command is not None:
+                raise ValidationError(
+                    f"provider {self.name!r}: 'command' is only valid for kind 'exec'"
+                )
         if not isinstance(self.models, tuple) or not self.models:
             raise ValidationError(f"provider {self.name!r}: models must be a non-empty list")
         if not all(isinstance(model, Model) for model in self.models):
@@ -269,19 +301,42 @@ def _parse_provider(raw: object, where: str) -> Provider:
     unknown = sorted(set(raw) - _PROVIDER_FIELDS)
     if unknown:
         raise ValidationError(f"{where}: unknown field(s) {unknown}")
-    missing = sorted(_REQUIRED_PROVIDER_FIELDS - set(raw))
+    missing = sorted(_BASE_PROVIDER_FIELDS - set(raw))
+    kind = raw.get("kind")
+    if kind == KIND_EXEC:
+        if "command" not in raw:
+            missing.append("command")
+    elif "base_url" not in raw:
+        missing.append("base_url")
     if missing:
         raise ValidationError(f"{where}: missing required field(s) {missing}")
 
     name = raw["name"]
     if not _is_str(name):
         raise ValidationError(f"{where}: 'name' must be a non-empty string, got {name!r}")
-    kind = raw["kind"]
     if not isinstance(kind, str):
         raise ValidationError(f"{where}: 'kind' must be a string, got {kind!r}")
-    base_url = raw["base_url"]
-    if not isinstance(base_url, str) or not base_url.strip():
+    base_url = raw.get("base_url")
+    if base_url is not None:
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValidationError(
+                f"{where}: 'base_url' must be a non-empty string, got {base_url!r}"
+            )
+        base_url = base_url.strip()
+    elif kind != KIND_EXEC:
         raise ValidationError(f"{where}: 'base_url' must be a non-empty string, got {base_url!r}")
+    command_raw = raw.get("command")
+    command: tuple[str, ...] | None = None
+    if command_raw is not None:
+        if not isinstance(command_raw, list) or not command_raw:
+            raise ValidationError(f"{where}: 'command' must be a non-empty list of strings")
+        for index, part in enumerate(command_raw):
+            if not isinstance(part, str) or (index == 0 and not part):
+                raise ValidationError(
+                    f"{where}: 'command' must be argv strings starting with the binary, "
+                    f"got {part!r}"
+                )
+        command = tuple(command_raw)
     cost_tier = raw["cost_tier"]
     if not isinstance(cost_tier, str):
         raise ValidationError(f"{where}: 'cost_tier' must be a string, got {cost_tier!r}")
@@ -306,11 +361,12 @@ def _parse_provider(raw: object, where: str) -> Provider:
     return Provider(
         name=name,
         kind=kind,
-        base_url=base_url.strip(),
+        base_url=base_url,
         models=models,
         cost_tier=cost_tier,
         key_env=key_env,
         api_key=api_key,
+        command=command,
     )
 
 

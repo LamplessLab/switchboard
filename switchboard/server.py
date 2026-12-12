@@ -58,6 +58,7 @@ from switchboard.cost import (
     user_gate,
 )
 from switchboard.dashboard import collect_dashboard_data, load_rows, render_dashboard_html
+from switchboard.exec_upstream import call_upstream
 from switchboard.logging import default_logger
 from switchboard.price_overrides import (
     effective_sheet,
@@ -1155,6 +1156,16 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path.split("?", 1)[0].rstrip("/") == "/health":
             upstreams = []
             for provider in self.config.providers:
+                if provider.base_url is None:  # exec providers have no endpoint
+                    upstreams.append(
+                        {
+                            "name": provider.name,
+                            "kind": provider.kind,
+                            "base_url": "",
+                            "model_count": len(provider.models),
+                        }
+                    )
+                    continue
                 parts = urlsplit(provider.base_url)
                 # Health is public metadata: discard URL credentials, query parameters,
                 # and fragments so endpoint URLs cannot disclose key material.
@@ -1694,11 +1705,6 @@ class _Handler(BaseHTTPRequestHandler):
             # upstreams (meridian, azure) reject the request with 400.
             model_name = candidate.model.name
             provider = _provider_by_name(self.config.providers, chosen_provider)
-            key = provider.resolve_key(dict(self.config.env))
-            url = provider.base_url.rstrip("/") + "/chat/completions"
-            headers = {"Content-Type": "application/json"}
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
 
             forward = dict(payload)
             forward["model"] = model_name
@@ -1713,7 +1719,9 @@ class _Handler(BaseHTTPRequestHandler):
 
             attempt_started = time.perf_counter()
             try:
-                status, upstream = self.transport(url, headers, forward, float(timeout))
+                status, upstream = call_upstream(
+                    provider, forward, float(timeout), self.transport, self.config.env
+                )
             except Exception as exc:
                 self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
                 if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:

@@ -1,0 +1,22 @@
+providers:
+  # A CLI agent as the only upstream: exercises kind: exec end to end.
+  # The command runs with the server's cwd (the repo root), so the script
+  # path is relative; a real deployment would use absolute paths.
+  - name: stub-cli
+    kind: exec
+    cost_tier: free
+    command: ["python3", "e2e/stub_cli.py", "{prompt}"]
+    models:
+      - name: exec-echo
+        capabilities: [text, default]
+auth:
+  mode: single
+spend_caps:
+  ceiling_usd: 50.0
+  window_s: 86400
+timeouts:
+  text: 30
+  vision: 45
+  long: 60
+  fast: 15
+  default: 30

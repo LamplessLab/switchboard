@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SB = [sys.executable, "-m", "switchboard"]
-STUB_PORT, SB_PORT, SB2_PORT, SB3_PORT = 8970, 8971, 8972, 8973
+STUB_PORT, SB_PORT, SB2_PORT, SB3_PORT, SB4_PORT = 8970, 8971, 8972, 8973, 8974
 TOKEN = "test-token"
 LOG = os.path.join(HERE, "stub.log")
 
@@ -114,9 +114,11 @@ def main():
         procs.append(serve("sb.yaml", SB_PORT, env))
         procs.append(serve("sb-tiny-cap.yaml", SB2_PORT, env))
         procs.append(serve("sb-keys.yaml", SB3_PORT, env))
+        procs.append(serve("sb-exec.yaml", SB4_PORT, env))
         assert wait_health(SB_PORT), "primary server never became healthy"
         wait_health(SB2_PORT)
         assert wait_health(SB3_PORT), "keys-mode server never became healthy"
+        assert wait_health(SB4_PORT), "exec-mode server never became healthy"
 
         # --- auth ---
         s, b, _ = req("GET", "/v1/models", token=None)
@@ -141,6 +143,32 @@ def main():
         s, b, _ = chat({"messages": [{"role": "user", "content": "hi"}]})
         ok = s == 200 and json.loads(b)["choices"][0]["message"]["content"].startswith("stub:")
         check("basic chat -> 200 stub content", ok, f"got {s} {b[:120]}")
+
+        # --- exec provider: a CLI agent as an upstream (exec-only instance) ---
+        s, b, _ = chat({"messages": [{"role": "user", "content": "hi cli"}]}, port=SB4_PORT)
+        ok = s == 200 and json.loads(b)["choices"][0]["message"]["content"] == "cli: hi cli"
+        check("exec provider: CLI stdout becomes the reply", ok, f"got {s} {b[:120]}")
+
+        s, b, _ = chat(
+            {"messages": [{"role": "user", "content": "hi cli"}], "stream": True},
+            port=SB4_PORT,
+        )
+        ok = s == 200 and "[DONE]" in b and "cli: hi cli" in b
+        check("exec provider: synthesized SSE", ok, f"got {s} {b[:120]}")
+
+        s, b, _ = req("GET", "/health", token=None, port=SB4_PORT)
+        entry = next(
+            (u for u in json.loads(b).get("upstreams", []) if u.get("name") == "stub-cli"), {}
+        )
+        ok = s == 200 and entry.get("kind") == "exec" and entry.get("base_url") == ""
+        check("exec provider: /health reports it as exec", ok, f"got {entry}")
+
+        s, b, _ = chat({"messages": [{"role": "user", "content": "FAIL"}]}, port=SB4_PORT)
+        check(
+            "exec provider: CLI failure -> 5xx",
+            s is not None and 500 <= s < 600,
+            f"got {s} {b[:120]}",
+        )
 
         # --- streaming ---
         s, b, h = chat({"messages": [{"role": "user", "content": "hi"}], "stream": True})

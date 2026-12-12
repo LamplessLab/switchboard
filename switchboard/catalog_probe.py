@@ -31,7 +31,7 @@ def build_probe_plan(providers: Sequence[Provider]) -> list[ProbePlanEntry]:
         }
         for provider in sorted(providers, key=lambda item: item.name)
         for model in sorted(provider.models, key=lambda item: item.name)
-        if model.enabled
+        if model.enabled and provider.base_url is not None  # exec providers aren't HTTP-probeable
     ]
 
 

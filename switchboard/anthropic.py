@@ -40,6 +40,7 @@ from urllib import request as urlrequest
 
 from switchboard.availability import BreakerState, Member, breaker_transition, choose
 from switchboard.cost import Window, estimate_tokens, expected_cost, gate
+from switchboard.exec_upstream import call_upstream
 from switchboard.logging import default_logger
 from switchboard.prices import Price
 from switchboard.providers import Provider
@@ -486,18 +487,13 @@ def process_messages(
         )
 
     provider = _provider_by_name(config.providers, chosen_provider)
-    key = provider.resolve_key(dict(config.env))
-    url = provider.base_url.rstrip("/") + "/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
 
     forward = dict(payload)
     forward["model"] = model_name
     forward["stream"] = False
 
     try:
-        status, upstream = transport(url, headers, forward, float(timeout))
+        status, upstream = call_upstream(provider, forward, float(timeout), transport, config.env)
     except Exception as exc:  # transport failures are fail-closed
         for breaker_key in (chosen_provider, _model_breaker_key(candidate)):
             config.breaker_states[breaker_key] = breaker_transition(

@@ -35,6 +35,7 @@ from typing import Any
 
 from switchboard.availability import BreakerState, Member, breaker_transition, choose
 from switchboard.cost import Window, estimate_tokens, expected_cost, gate
+from switchboard.exec_upstream import call_upstream
 from switchboard.providers import Provider
 from switchboard.routing import Candidate, RoutingError, select_models
 
@@ -375,17 +376,14 @@ class ACPRouter:
             )
 
         provider = _provider_by_name(self.config.providers, candidate.provider)
-        key = provider.resolve_key(dict(self.config.env))
-        url = provider.base_url.rstrip("/") + "/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
         forward = dict(payload)
         forward["model"] = model_name
         forward["stream"] = False
 
         try:
-            status, upstream = self._transport(url, headers, forward, float(self.config.timeout_s))
+            status, upstream = call_upstream(
+                provider, forward, float(self.config.timeout_s), self._transport, self.config.env
+            )
         except Exception as exc:  # transport failures are fail-closed
             self.config.breaker_states[candidate.provider] = breaker_transition(
                 self.config.breaker_states.get(candidate.provider, BreakerState()),

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 from datetime import date
 from pathlib import Path
@@ -41,7 +42,7 @@ from .price_source import (
 )
 from .prices import DEFAULT_SHEET
 from .probe import DEFAULT_CONFIG, DEFAULT_OUT, MAX_ENDPOINTS, summarize
-from .providers import ValidationError
+from .providers import KIND_EXEC, KINDS, ValidationError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -103,8 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     add = sub.add_parser("add", help="add a provider to the config")
     add.add_argument("name", help="provider name")
-    add.add_argument("--kind", default="remote", choices=["local", "remote"])
-    add.add_argument("--base-url", required=True)
+    add.add_argument("--kind", default="remote", choices=sorted(KINDS))
+    add.add_argument("--base-url", help="HTTP endpoint (local/remote kinds)")
+    add.add_argument(
+        "--command",
+        help="exec kind: the CLI argv as one shell-like string, e.g. "
+        "'cline -p {prompt}'. {prompt} and {model} are substituted; the prompt "
+        "is piped to stdin when {prompt} is absent",
+    )
     add.add_argument("--cost-tier", default="free", choices=["free", "cheap", "mid", "premium"])
     add.add_argument("--key-env")
     add.add_argument(
@@ -336,9 +343,18 @@ def _cmd_add(args: argparse.Namespace) -> int:
     provider: dict[str, Any] = {
         "name": args.name,
         "kind": args.kind,
-        "base_url": args.base_url,
         "cost_tier": args.cost_tier,
     }
+    if args.kind == KIND_EXEC:
+        if not args.command:
+            raise ValidationError("add: --command is required for kind exec")
+        if args.base_url:
+            raise ValidationError("add: exec providers take --command, not --base-url")
+        provider["command"] = shlex.split(args.command)
+    else:
+        if not args.base_url:
+            raise ValidationError("add: --base-url is required")
+        provider["base_url"] = args.base_url
     if args.key_env:
         provider["key_env"] = args.key_env
     models = []

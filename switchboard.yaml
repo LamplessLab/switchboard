@@ -53,6 +53,17 @@ providers:
         context_window: 32768
         rank: 40
 
+  # A CLI-only agent can be an upstream too: kind exec runs the command and
+  # serves its stdout. {prompt}/{model} are substituted; without {prompt}
+  # the prompt is piped to stdin. Uncomment and adjust the command:
+  # - name: cline
+  #   kind: exec
+  #   cost_tier: free
+  #   command: ["cline", "-p", "{prompt}"]
+  #   models:
+  #     - name: cline-default
+  #       capabilities: [text, default]
+
 auth:
   mode: single  # one bearer token: SWITCHBOARD_AUTH_TOKEN
   # mode: keys  # per-user API keys instead: switchboard keys issue <user>

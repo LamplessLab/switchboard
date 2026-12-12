@@ -153,7 +153,9 @@ environment at boot and never written to disk.
 
 Upstream contract: OpenAI-compatible chat completions. Anything that speaks
 that protocol is a provider — that is what makes local models (Ollama, vLLM)
-first-class citizens instead of a special case. The same port also answers the
+first-class citizens instead of a special case. A CLI-only agent fits too:
+`kind: exec` runs a local CLI (cline, opencode, kilo, codebuddy, ...) as the
+upstream and serves its stdout as the reply. The same port also answers the
 Anthropic Messages API at `POST /v1/messages` (non-streaming), translated to the
 same routing, cost gate, and breaker.
 
@@ -167,6 +169,8 @@ switchboard list                       # providers and models
 switchboard models <provider>          # models of one provider
 switchboard add <provider> --base-url https://api.example/v1 \
     --models 'gpt-4o,text,vision' --models embed-1
+switchboard add <provider> --kind exec --command 'cline -p {prompt}' \
+    --models cline-default,text        # a CLI agent as an upstream
 switchboard remove <provider>          # drop a whole provider
 switchboard remove <provider> --model embed-1   # drop one model
 switchboard enable  <model> --provider <provider>
@@ -256,6 +260,7 @@ The switchboard's contribution is narrow and specific: **capability superset rou
 pip install -e ".[dev]"
 ./scripts/check.sh   # ruff, mypy, perf gate, full test suite
 python e2e/e2e.py    # black-box: live server + stub upstream (routing, auth, keys, caps)
+python e2e/real_cli_smoke.py   # opt-in: real agent CLIs through the exec provider
 python e2e/leak.py   # RSS growth over 450 requests
 ```
 

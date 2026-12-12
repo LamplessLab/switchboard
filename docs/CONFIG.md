@@ -128,8 +128,9 @@ not decide routing; capability fit, cost tier, and availability do.
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | Unique operator-facing name. Also shown in `/health` and `/v1/models` `owned_by`. |
-| `kind` | string | yes | `local` or `remote`. Metadata only; it is echoed by `/health` and does not change routing. |
-| `base_url` | string | yes | OpenAI-compatible base URL. The proxy appends `/chat/completions`. |
+| `kind` | string | yes | `local`, `remote`, or `exec`. `local`/`remote` are HTTP upstreams; `exec` runs a local CLI agent (see [Exec providers](#exec-providers-local-cli-agents)). |
+| `base_url` | string | HTTP kinds | OpenAI-compatible base URL. The proxy appends `/chat/completions`. |
+| `command` | list of strings | `exec` kind | The CLI argv template. `{prompt}` and `{model}` are substituted; the prompt goes to stdin when no element carries `{prompt}`. |
 | `models` | list | yes | Non-empty list of models this upstream serves. See [`models`](#models). |
 | `cost_tier` | string | yes | Routing tier: `free`, `cheap`, `mid`, or `premium` (cheapest first). |
 | `key_env` | string or null | no | Name of an environment variable holding this upstream's key. The value itself never enters the config. |
@@ -138,8 +139,9 @@ not decide routing; capability fit, cost tier, and availability do.
 Rules the loader enforces:
 
 - `name` must be non-empty and unique across the pool.
-- `kind` must be exactly `local` or `remote`; an arbitrary label is rejected.
-- `base_url` must be non-empty. A trailing slash is fine.
+- `kind` must be exactly `local`, `remote`, or `exec`; an arbitrary label is rejected.
+- `base_url` must be non-empty for HTTP kinds. A trailing slash is fine.
+- `exec` providers take `command` instead of `base_url`, and no API keys.
 - `cost_tier` must be one of the four tiers. Routing ranks cheaper tiers first,
   so this value is a policy input, not billing truth.
 - `key_env` names a variable; it is not a key. `api_key: ${NAME}` and
@@ -170,6 +172,83 @@ providers:
 
 Models are always listed explicitly: switchboard does not discover an
 upstream's model catalog. Copy the ids from the proxy's `/v1/models`.
+
+### Exec providers (local CLI agents)
+
+When the only interface is a command line (cline, opencode, kilo, codebuddy,
+command-code, ...), use `kind: exec` and give the argv template in `command`:
+
+```yaml
+providers:
+  - name: cline
+    kind: exec
+    cost_tier: free
+    command: ["cline", "-p", "{prompt}"]
+    models:
+      - name: cline-default
+        capabilities: [text, default]
+```
+
+How a request is served:
+
+- The `messages` list is flattened to one prompt: a single message is passed
+  verbatim; a conversation is rendered as `role: text` turns separated by
+  blank lines. Text content blocks are joined; image parts are rejected.
+- `{prompt}` and `{model}` are substituted in each argv element. When no
+  element contains `{prompt}`, the prompt is written to stdin instead.
+- stdout is the assistant message (ANSI escapes stripped). stderr is dropped;
+  put progress banners there, not on stdout.
+- No shell is involved: `command` is an argv list, so quoting is exact and
+  nothing is injected by the prompt.
+
+Limits worth knowing:
+
+- One request = one CLI process. These agents are slow (seconds) and may keep
+  their own session state, so treat them as a fallback tier or pin them with
+  an exact model name rather than routing everything to them.
+- No upstream streaming: a `stream: true` request gets a synthesized SSE body
+  (one content chunk, a stop chunk, a usage chunk).
+- Fail closed: missing binary, non-zero exit, timeout, or empty stdout is a
+  5xx upstream error, never an empty successful answer.
+- Token usage is estimated from the text (the CLI does not report usage).
+- The server runs the command with its own environment and working
+  directory. Use absolute paths (or make sure the CLI is on the PATH the
+  service sees); launchd services often start with a minimal PATH.
+- The catalog probe skips exec providers (there is no HTTP endpoint to
+  probe); availability comes from real requests and the circuit breaker.
+
+Known-good headless invocations (each verified through the proxy):
+
+```yaml
+- name: codebuddy
+  command: ["codebuddy", "-p", "--tools", "", "{prompt}"]
+- name: opencode
+  command: ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", "{prompt}"]
+- name: kilo
+  command: ["kilo", "run", "{prompt}"]
+- name: cmdc            # command-code
+  command: ["cmdc", "-p", "--skip-onboarding", "--plan", "{prompt}"]
+- name: cline           # needs a configured profile; see below
+  command: ["cline", "--data-dir", "/abs/profile/data", "--config", "/abs/profile", "-p", "{prompt}"]
+```
+
+`cline` keeps its login and model in a profile directory; point it at one
+with `cline --data-dir DIR/data --config DIR auth -p openai -k KEY -m MODEL
+-b BASE_URL` first (an OpenAI-compatible endpoint such as switchboard itself
+or a local proxy works).
+
+Because stdout is the answer verbatim, a CLI that prints reasoning or
+progress to stdout leaks it into the reply (cline prints a `[thinking]`
+preamble). Prefer flags that keep stdout to the final answer, or accept the
+noise. `e2e/real_cli_smoke.py` runs these CLIs through the proxy when they are
+installed and logged in; it is opt-in and not part of CI.
+
+`switchboard add` writes the same config:
+
+```bash
+switchboard add cline --kind exec --cost-tier free \
+  --command 'cline -p {prompt}' --models cline-default,text,default
+```
 
 ### `models`
 
@@ -316,6 +395,7 @@ providers
 providers[].name
 providers[].kind
 providers[].base_url
+providers[].command
 providers[].models
 providers[].cost_tier
 providers[].key_env
@@ -340,7 +420,7 @@ decider_model
 ```
 
 ```config-values
-kinds: local remote
+kinds: local remote exec
 tiers: free cheap mid premium
 capabilities: text vision long fast default
 auth_modes: single keys
