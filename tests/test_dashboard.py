@@ -3,8 +3,8 @@
 Table-free but deterministic: injected clock, tmp_path JSON-lines log,
 no network. The cases assert behaviour: window counts, per-model/per-class
 aggregates, breaker labels, missing-log zeros, malformed-line skipping,
-the HTML contract (inline CSS/JS only, meta refresh every 10s), auth on
-both routes, and no secret leakage.
+the HTML contract (inline CSS/JS only, live 5s polling of /dashboard/stats),
+auth on both routes, and no secret leakage.
 """
 
 from __future__ import annotations
@@ -195,6 +195,32 @@ def test_breaker_rows_show_endpoint_and_kind() -> None:
     # CLI rows show the executable, never the argv (which can carry secrets).
     assert rows["kilo"]["endpoint"] == "kilo"
     assert "kilo-auto/free" not in json.dumps(rows["kilo"])
+
+
+def test_every_configured_provider_appears_in_breakers() -> None:
+    """Any future provider kind/state still gets a row: the grid is the pool."""
+    local_provider = Provider(
+        name="local-llm",
+        kind="local",
+        base_url="http://127.0.0.1:11434/v1",
+        models=(Model("llama", frozenset({"text"})),),
+        cost_tier="free",
+    )
+    parked = Provider(
+        name="parked",
+        kind="remote",
+        base_url="https://parked.example/v1",
+        models=(Model("gone", frozenset({"text"}), enabled=False),),
+        cost_tier="free",
+    )
+    data = _snapshot([], providers=[*PROVIDERS, local_provider, parked])
+    rows = {row["provider"]: row for row in data["breakers"]}
+    assert set(rows) == {"p1", "local-llm", "parked"}
+    assert rows["local-llm"]["kind"] == "local"
+    assert rows["local-llm"]["endpoint"] == "127.0.0.1:11434"
+    # A provider whose models are all parked is still listed, with 0 routable.
+    assert rows["parked"]["models_total"] == 1
+    assert rows["parked"]["models_routable"] == 0
 
 
 def test_model_cost_tier_overrides_provider_tier() -> None:
