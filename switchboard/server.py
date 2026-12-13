@@ -12,6 +12,7 @@ is required by the unit tests.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -1153,6 +1154,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self._begin_request()
+        self._maybe_reload_providers()
         if self.path.split("?", 1)[0].rstrip("/") == "/health":
             upstreams = []
             for provider in self.config.providers:
@@ -1437,6 +1439,31 @@ class _Handler(BaseHTTPRequestHandler):
         cfg = load_config(Path(self.config.config_path))
         self.config.providers = cfg.providers
 
+    def _maybe_reload_providers(self) -> None:
+        """Reload providers when the config file changed on disk.
+
+        This is what makes an external edit (``switchboard sync-free
+        --write``, a hand-added CLI provider, ...) show up in the dashboard,
+        ``/v1/models`` and routing without a restart. Costs one ``stat`` per
+        request; a config that fails to parse keeps the last good pool so a
+        half-written file can never take the server down.
+        """
+        path = self.config.config_path
+        server = self.server
+        if path is None or not isinstance(server, ProxyServer):
+            return
+        try:
+            mtime = os.stat(path).st_mtime_ns
+        except OSError:
+            return
+        if server.config_mtime == mtime:
+            return
+        server.config_mtime = mtime
+        # Keep serving the last good pool if the new config does not parse;
+        # the next edit changes mtime again and retries.
+        with contextlib.suppress(Exception):
+            self._reload_providers()
+
     def _handle_price_override(self) -> None:
         """Dashboard price editor: set one model's USD-in/out per 1M tokens.
 
@@ -1548,6 +1575,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self._begin_request()
+        self._maybe_reload_providers()
         if self.path.split("?", 1)[0].rstrip("/") == "/dashboard/prices":
             self._handle_dashboard_write()
             return
@@ -2009,6 +2037,9 @@ class ProxyServer(ThreadingHTTPServer):
         # The key store this server opened itself (never an injected one), so
         # server_close() can release exactly what it owns.
         self.opened_key_store: KeyStore | None = None
+        # mtime_ns of the config file at the last provider reload, so each
+        # request can pick up external edits with a single stat().
+        self.config_mtime: int | None = None
 
     def server_close(self) -> None:
         try:

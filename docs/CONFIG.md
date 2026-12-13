@@ -290,6 +290,10 @@ Run it from cron if you want the pool maintained automatically:
 17 * * * * cd /path/to/switchboard && .venv/bin/switchboard sync-free --write --disable-missing
 ```
 
+A running server picks up the rewritten file on its next request (it stats the
+config and reloads the pool), so new free models start routing and show up in
+the dashboard without a restart.
+
 ### `models`
 
 | Field | Type | Required | Meaning |

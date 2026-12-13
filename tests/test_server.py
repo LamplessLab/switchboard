@@ -521,6 +521,43 @@ def test_model_patch_edits_context_window_and_enabled(
         server.server_close()
 
 
+def test_external_config_edit_reloads_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config edit made outside the API (sync-free --write, an editor) is picked up."""
+    import yaml
+
+    server, base, path = _start_managed_server(tmp_path, monkeypatch)
+    try:
+        doc = yaml.safe_load(path.read_text())
+        doc["providers"].append(
+            {
+                "name": "cli",
+                "kind": "exec",
+                "command": ["kilo", "run", "{prompt}"],
+                "models_command": ["kilo", "models"],
+                "cost_tier": "free",
+                "models": [{"name": "kilo-auto/free", "capabilities": ["text"]}],
+            }
+        )
+        path.write_text(yaml.safe_dump(doc))
+
+        _status, health = _request("GET", f"{base}/health")
+        names = [entry["name"] for entry in health["upstreams"]]
+        assert "cli" in names
+        cli = next(entry for entry in health["upstreams"] if entry["name"] == "cli")
+        assert cli["kind"] == "exec"
+        assert cli["base_url"] == ""
+
+        # A broken edit never takes the server down: the last good pool stays.
+        path.write_text("providers: [")
+        status, _health = _request("GET", f"{base}/health")
+        assert status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_models_list_reports_pool_context() -> None:
     server, base = _start_server(None, FakeTransport())
     try:

@@ -28,9 +28,16 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from switchboard.availability import BreakerState, breaker_transition
-from switchboard.providers import CAPABILITY_CLASSES, Model, Provider, pool_context_window
+from switchboard.providers import (
+    CAPABILITY_CLASSES,
+    KIND_EXEC,
+    Model,
+    Provider,
+    pool_context_window,
+)
 from switchboard.routing_log import OUTCOMES
 
 LOG_PATH_ENV = "SWITCHBOARD_LOG_FILE"
@@ -318,7 +325,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             </section>
 
             <footer class="text-center text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 pt-2">
-                self-hosted · manual refresh · no secrets rendered
+                self-hosted · live refresh every 5s · no secrets rendered
             </footer>
         </main>
     </div>
@@ -357,6 +364,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       function providerLabel(p) { return PROVIDER_LABELS[p] || p; }
 
       // ---- Overview numbers ----
+      function renderOverview(data) {
+      total = data.requests_last_24h || 0;
       setText("req-24h", String(total));
       setText("req-1h", String(data.requests_last_1h));
       setText("tokens-24h", fmtTok(data.tokens_total_24h));
@@ -419,9 +428,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       setText("success-pct", Math.round(successRate * 100) + "%");
       setText("limit-success-pct2", Math.round(successRate * 100) + "%");
       setText("limit-success-note", Math.round(successRate * 100) + "% ok / total, last 24h");
+      }
 
       // ---- Breakers (binary status: available / not available) ----
-      (function () {
+      function renderBreakers(data) {
         var grid = document.getElementById("breaker-grid");
         if (!grid) { return; }
         grid.innerHTML = (data.breakers || []).map(function (b) {
@@ -433,15 +443,20 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           var total = b.models_total || 0;
           var routable = b.models_routable || 0;
           var countLabel = total ? " \u00b7 " + routable + "/" + total + " models" : "";
+          var isCli = String(b.kind || "").toLowerCase() === "exec";
+          var target = (isCli ? "CLI" : "HTTP") + (b.endpoint ? " \u00b7 " + b.endpoint : "");
           return "<div class='corner-frame p-3 flex items-center gap-2 text-[12px]'>" +
             "<span class='w-1.5 h-1.5 rounded-full " + dot + "'></span>" +
-            "<span class='flex-1 truncate font-medium'>" + esc(providerLabel(b.provider)) + countLabel + "</span>" +
+            "<span class='flex-1 min-w-0'>" +
+              "<span class='block truncate font-medium'>" + esc(providerLabel(b.provider)) + countLabel + "</span>" +
+              "<span class='block truncate text-[10px] font-mono uppercase tracking-wider text-neutral-400'>" + esc(target) + "</span>" +
+            "</span>" +
             "<span class='text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[2px] border " + pill + "'>" + esc(label) + "</span></div>";
         }).join("");
-      })();
+      }
 
       // ---- Usage breakdown (full pool, grouped by provider) ----
-      (function () {
+      function renderBreakdown(data) {
         var tbody = document.getElementById("breakdown-tbody");
         if (!tbody) { return; }
         var pool = data.all_models || [];
@@ -494,10 +509,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           });
         });
         tbody.innerHTML = html || "<tr><td colspan='4' class='py-6 px-4 text-neutral-400 font-mono text-[12px]'>no models configured</td></tr>";
-      })();
+      }
 
       // ---- Call history log table with pagination ----
-      var allLogs = (data.recent_requests || []).map(function (r) {
+      var allLogs = [];
+      var currentPage = 1;
+      var pageSize = 10;
+
+      function renderLogs(data) {
+      allLogs = (data.recent_requests || []).map(function (r) {
         var d = new Date(r.ts * 1000);
         var time = String(d.getMonth() + 1).padStart(2, "0") + "-" +
           String(d.getDate()).padStart(2, "0") + " " +
@@ -513,8 +533,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           cost: fmtMoney(r.spend_usd)
         };
       });
-      var currentPage = 1;
-      var pageSize = 10;
+      var maxPage = Math.max(1, Math.ceil(allLogs.length / pageSize));
+      if (currentPage > maxPage) { currentPage = maxPage; }
+      renderLogsTable();
+      }
 
       function renderLogsTable() {
         var tbody = document.getElementById("logs-tbody");
@@ -558,7 +580,33 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       function updatePageSize(val) { pageSize = parseInt(val, 10); currentPage = 1; renderLogsTable(); }
       window.changePage = changePage;
       window.updatePageSize = updatePageSize;
-      renderLogsTable();
+
+      function render(next) {
+        data = next;
+        RATE = Number(data.usd_to_cny) || 7.2;
+        CEILING = Number(data.ceiling_usd) || 50;
+        renderOverview(data);
+        renderBreakers(data);
+        renderBreakdown(data);
+        renderLogs(data);
+      }
+      render(DASHBOARD_DATA);
+
+      // ---- Live refresh: poll stats so provider/model edits appear without a reload ----
+      var lastBlob = JSON.stringify(DASHBOARD_DATA);
+      function poll() {
+        fetch("/dashboard/stats" + window.location.search, { cache: "no-store" })
+          .then(function (resp) { return resp.ok ? resp.json() : null; })
+          .then(function (next) {
+            if (!next) { return; }
+            var blob = JSON.stringify(next);
+            if (blob === lastBlob) { return; }
+            lastBlob = blob;
+            render(next);
+          })
+          .catch(function () {});
+      }
+      setInterval(poll, 5000);
 
       // ---- Clock + toast ----
       function tick() {
@@ -841,6 +889,20 @@ def _usd_to_cny() -> float:
     return 7.2
 
 
+def _endpoint_label(provider: Provider) -> str:
+    """Short, secret-free label for where a provider sends traffic.
+
+    HTTP providers render as their host (never the full URL, which could
+    carry credentials in a query string); CLI providers as the executable's
+    name (never the argv, which could carry flags or keys).
+    """
+    if provider.kind == KIND_EXEC:
+        command = provider.command or ()
+        return Path(command[0]).name if command else "cli"
+    base_url = provider.base_url or ""
+    return urlsplit(base_url).netloc or base_url
+
+
 def build_dashboard_data(
     records: Iterable[RequestRecord],
     *,
@@ -917,7 +979,8 @@ def build_dashboard_data(
             {
                 "model": name,
                 "provider": provider.name,
-                "tier": provider.cost_tier,
+                "kind": provider.kind,
+                "tier": provider.tier_of(model),
                 "rank": int(getattr(model, "rank", 0) or 0),
                 "capabilities": sorted(getattr(model, "capabilities", ())),
                 "context_window": getattr(model, "context_window", None),
@@ -993,6 +1056,8 @@ def build_dashboard_data(
         breakers.append(
             {
                 "provider": provider.name,
+                "kind": provider.kind,
+                "endpoint": _endpoint_label(provider),
                 "models_total": len(provider_models),
                 "models_routable": routable,
                 "all_quarantined": bool(provider_models) and routable == 0,

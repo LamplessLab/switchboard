@@ -167,6 +167,8 @@ def test_build_dashboard_data_windows_models_classes_breakers() -> None:
     assert data["breakers"] == [
         {
             "provider": "p1",
+            "kind": "remote",
+            "endpoint": "p1.example",
             "models_total": 1,
             "models_routable": 1,
             "all_quarantined": False,
@@ -174,6 +176,41 @@ def test_build_dashboard_data_windows_models_classes_breakers() -> None:
         }
     ]
     assert data["spend_today"] == pytest.approx(0.03)
+
+
+def test_breaker_rows_show_endpoint_and_kind() -> None:
+    exec_provider = Provider(
+        name="kilo",
+        kind="exec",
+        base_url=None,
+        command=("/opt/homebrew/bin/kilo", "run", "-m", "kilo-auto/free", "{prompt}"),
+        models=(Model("kilo-auto/free", frozenset({"text"})),),
+        cost_tier="free",
+    )
+    data = _snapshot([], providers=[*PROVIDERS, exec_provider])
+    rows = {row["provider"]: row for row in data["breakers"]}
+    assert rows["p1"]["kind"] == "remote"
+    assert rows["p1"]["endpoint"] == "p1.example"
+    assert rows["kilo"]["kind"] == "exec"
+    # CLI rows show the executable, never the argv (which can carry secrets).
+    assert rows["kilo"]["endpoint"] == "kilo"
+    assert "kilo-auto/free" not in json.dumps(rows["kilo"])
+
+
+def test_model_cost_tier_overrides_provider_tier() -> None:
+    provider = Provider(
+        name="mix",
+        kind="remote",
+        base_url="https://mix.example/v1",
+        models=(
+            Model("paid", frozenset({"text"}), cost_tier="premium"),
+            Model("freebie", frozenset({"text"})),
+        ),
+        cost_tier="cheap",
+    )
+    data = _snapshot([], providers=[provider])
+    tiers = {entry["model"]: entry["tier"] for entry in data["all_models"]}
+    assert tiers == {"paid": "premium", "freebie": "cheap"}
 
 
 def test_breaker_state_labels() -> None:
@@ -208,6 +245,8 @@ def test_missing_or_empty_log_renders_zeros(tmp_path: Path) -> None:
     assert missing["breakers"] == [
         {
             "provider": "p1",
+            "kind": "remote",
+            "endpoint": "p1.example",
             "models_total": 1,
             "models_routable": 1,
             "all_quarantined": False,
@@ -410,6 +449,15 @@ def _start(config: ProxyConfig):
     thread.start()
     host, port = server.server_address[0], server.server_address[1]
     return server, f"http://{host}:{port}"
+
+
+def test_dashboard_html_polls_stats_for_live_updates() -> None:
+    html = render_dashboard_html(_snapshot([]), host="example")
+    # The page re-renders from /dashboard/stats instead of needing a reload,
+    # so config/provider edits appear while it is open.
+    assert 'fetch("/dashboard/stats"' in html
+    assert "setInterval(poll" in html
+    assert "renderBreakers" in html and "renderOverview" in html
 
 
 def test_dashboard_routes_require_auth() -> None:

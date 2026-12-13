@@ -24,6 +24,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reports configured models that vanished (`--write` applies,
   `--disable-missing` parks the gone ones). Per-model `cost_tier` overrides
   the provider's tier, so one CLI can serve both free and paid ids.
+- Dashboard live refresh: the page polls `/dashboard/stats` every 5 seconds
+  and re-renders in place. Each provider row now shows its kind and endpoint
+  (HTTP host, or the CLI executable for `kind: exec`; never the full URL or
+  argv), so a newly connected local CLI terminal appears without a reload.
+- Config hot reload: a running server notices external edits to its config
+  file (e.g. `switchboard sync-free --write`, or a hand-added provider) on the
+  next request and swaps the live pool, so `/health`, `/v1/models`, the
+  dashboard and routing all update without a restart. An edit that does not
+  parse keeps the last good pool.
 
 ## [0.1.0] - 2026-12-11
 
