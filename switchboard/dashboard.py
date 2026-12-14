@@ -448,8 +448,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           return "<div class='corner-frame p-3 flex items-center gap-2 text-[12px]'>" +
             "<span class='w-1.5 h-1.5 rounded-full " + dot + "'></span>" +
             "<span class='flex-1 min-w-0'>" +
-              "<span class='block truncate font-medium'>" + esc(providerLabel(b.provider)) + countLabel + "</span>" +
-              "<span class='block truncate text-[10px] font-mono uppercase tracking-wider text-neutral-400'>" + esc(target) + "</span>" +
+              "<span class='block font-medium'>" + esc(providerLabel(b.provider)) + countLabel + "</span>" +
+              "<span class='block text-[10px] font-mono uppercase tracking-wider text-neutral-400'>" + esc(target) + "</span>" +
             "</span>" +
             "<span class='text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-[2px] border " + pill + "'>" + esc(label) + "</span></div>";
         }).join("");
