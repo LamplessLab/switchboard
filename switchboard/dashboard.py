@@ -903,6 +903,42 @@ def _endpoint_label(provider: Provider) -> str:
     return urlsplit(base_url).netloc or base_url
 
 
+def _request_row(record: RequestRecord) -> dict[str, Any]:
+    """One call-history row (never request ids or credentials)."""
+    return {
+        "ts": record.ts,
+        "klass": record.klass,
+        "model": record.model,
+        "latency_ms": record.latency_ms,
+        "outcome": record.outcome,
+        "spend_usd": record.spend_usd,
+        "tokens_in": record.tokens_in,
+        "tokens_out": record.tokens_out,
+    }
+
+
+def history_page(
+    records: Iterable[RequestRecord], *, offset: int = 0, limit: int = 10
+) -> dict[str, Any]:
+    """One newest-first page of the call history, plus the total count.
+
+    The page in the dashboard polls is capped at ``RECENT_REQUEST_LIMIT``
+    so the 5s stats poll stays light; older requests are served page by
+    page through here (``GET /dashboard/history``), which the call-history
+    pager fetches on demand instead of shipping the whole log every poll.
+    """
+    ordered = sorted(records, key=lambda item: item.ts, reverse=True)
+    total = len(ordered)
+    start = max(0, offset)
+    stop = start + max(0, limit)
+    return {
+        "total": total,
+        "offset": start,
+        "limit": max(0, limit),
+        "requests": [_request_row(record) for record in ordered[start:stop]],
+    }
+
+
 def build_dashboard_data(
     records: Iterable[RequestRecord],
     *,
@@ -1072,16 +1108,7 @@ def build_dashboard_data(
 
     # Call history: newest first, capped; no request ids or credentials.
     recent_requests: list[dict[str, Any]] = [
-        {
-            "ts": record.ts,
-            "klass": record.klass,
-            "model": record.model,
-            "latency_ms": record.latency_ms,
-            "outcome": record.outcome,
-            "spend_usd": record.spend_usd,
-            "tokens_in": record.tokens_in,
-            "tokens_out": record.tokens_out,
-        }
+        _request_row(record)
         for record in sorted(record_list, key=lambda item: item.ts, reverse=True)[
             :RECENT_REQUEST_LIMIT
         ]
@@ -1092,6 +1119,7 @@ def build_dashboard_data(
         "requests_last_1h": requests_last_1h,
         "requests_last_24h": requests_last_24h,
         "recent_requests": recent_requests,
+        "recent_requests_total": len(record_list),
         "series_24h": series_24h,
         "tokens_in_1h": tokens_in_1h,
         "tokens_out_1h": tokens_out_1h,
