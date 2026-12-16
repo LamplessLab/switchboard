@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Provider rotation (`rotation:` config): the free tier cycles through
+  equal-cost candidates (weighted by rank) instead of always picking the
+  highest-ranked model, and a `429` from an upstream parks that provider for
+  `backoff_s` seconds so bursty rate limits spread across the pool instead of
+  hammering one upstream. Explicit model requests still try the named
+  provider; a fully-throttled pool degrades to normal ordering rather than
+  failing. Documented in `docs/CONFIG.md`.
+- Call history now pages over the entire log via `GET /dashboard/history`
+  (offset/limit), replacing the fixed 50-row visible cap; the dashboard
+  pager fetches pages on demand and keeps your current page across the 5s
+  live poll (no more rollback to page 1).
+
+### Changed
+
+- Dashboard provider cards are wider (`xl:grid-cols-3`), full provider/model
+  names are readable, and the usage-breakdown and call-history tables no
+  longer force horizontal scrolling.
+- Removed the SiliconFlow branding mapping from the dashboard (no SiliconFlow
+  provider is configured; the leftover label/color entries are gone).
+
+### Fixed
+
+- `sync-free` now discovers cmdc's lineup via `models_command` (`cmdc
+  --list-models`) instead of skipping it, so cmdc's free models stay in
+  step with the others.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
@@ -79,5 +109,6 @@ First usable release.
   the repository again; `scripts/cold_start_smoke.sh` picks a Python 3.11+
   interpreter instead of failing on the system `python3`.
 
+[0.3.0]: https://github.com/LamplessLab/switchboard/releases/tag/v0.3.0
 [0.2.0]: https://github.com/LamplessLab/switchboard/releases/tag/v0.2.0
 [0.1.0]: https://github.com/LamplessLab/switchboard/releases/tag/v0.1.0
