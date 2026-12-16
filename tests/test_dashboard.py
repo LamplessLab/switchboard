@@ -636,3 +636,44 @@ def test_call_history_newest_first_capped(tmp_path: Path) -> None:
 def test_call_history_empty_log(tmp_path: Path) -> None:
     data = _collect(tmp_path / "missing.jsonl")
     assert data["recent_requests"] == []
+
+
+def test_call_history_route_pages_beyond_fifty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /dashboard/history pages the full log, not just the 50-row stats cap."""
+    log_path = tmp_path / "server.log"
+    records: list[object] = [
+        _log_line(
+            NOW - 100.0 + i,
+            "text",
+            "m1",
+            10.0 + i,
+            "ok",
+            spend_usd=0.01 * i,
+            tokens_in=i,
+        )
+        for i in range(60)
+    ]
+    _write_log(log_path, records)
+    monkeypatch.setenv("SWITCHBOARD_LOG_FILE", str(log_path))
+    server, url = _start(_make_config())
+    try:
+        status, headers, body = _get(f"{url}/dashboard/history?offset=50&limit=10", auth=TOKEN)
+        assert status == 200
+        assert headers["content-type"] == "application/json"
+        data = json.loads(body)
+        assert data["total"] == 60
+        assert data["offset"] == 50
+        assert data["limit"] == 10
+        assert len(data["requests"]) == 10
+        # Newest-first: offset 50 lands on record index 9 (the 10th newest).
+        assert data["requests"][0]["ts"] == NOW - 100.0 + 9
+        # Paging beyond the 50-row stats cap keeps older rows reachable.
+        status, _, body = _get(f"{url}/dashboard/history?offset=0&limit=25", auth=TOKEN)
+        data = json.loads(body)
+        assert len(data["requests"]) == 25
+        assert data["total"] == 60
+    finally:
+        server.shutdown()
+        server.server_close()

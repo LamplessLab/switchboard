@@ -558,6 +558,152 @@ def test_external_config_edit_reloads_providers(
         server.server_close()
 
 
+# ---- PLAN 10.1: provider rotation & 429 throttle ----
+
+
+def _ok_response() -> tuple[int, dict[str, Any]]:
+    return (200, {"id": "x", "object": "chat.completion", "choices": [], "usage": {}})
+
+
+def _cand(provider: str, rank: int = 0):
+    from switchboard.routing import Candidate
+
+    return Candidate(
+        provider=provider,
+        cost_tier="free",
+        model=Model(f"m-{provider}", frozenset({"text"}), rank=rank),
+    )
+
+
+def test_rotation_pick_weighted_cycle() -> None:
+    from switchboard.server import _rotation_pick
+
+    a, b = _cand("a", 0), _cand("b", 3)
+    picks = [_rotation_pick([a, b], i, True)[0].provider for i in range(8)]
+    # weights: a=1, b=3 -> cycle [a, b, b, b]
+    assert picks == ["a", "b", "b", "b", "a", "b", "b", "b"]
+    # cursor advances monotonically
+    prev = 0
+    for _ in range(4):
+        _, nxt = _rotation_pick([a, b], prev, True)
+        assert nxt == prev + 1
+        prev = nxt
+    # unweighted is strict round-robin
+    unweighted = [_rotation_pick([a, b], i, False)[0].provider for i in range(4)]
+    assert unweighted == ["a", "b", "a", "b"]
+
+
+def test_filter_throttled_drops_only_throttled() -> None:
+    from switchboard.server import _filter_throttled
+
+    a, b = _cand("a"), _cand("b")
+    now = 1000.0
+    assert _filter_throttled([a, b], {}, now) == [a, b]
+    assert _filter_throttled([a, b], {"a": now + 60}, now) == [b]
+    # fail-open: an all-throttled pool keeps the input rather than dead-ending
+    assert _filter_throttled([a], {"a": now + 60}, now) == [a]
+
+
+def _two_free_providers() -> list[Provider]:
+    return [
+        Provider(
+            name="alpha",
+            kind="remote",
+            base_url="https://alpha.example/v1",
+            models=(Model("alpha-model", frozenset({"text"})),),
+            cost_tier="free",
+            key_env="ALPHA_KEY",
+        ),
+        Provider(
+            name="bravo",
+            kind="remote",
+            base_url="https://bravo.example/v1",
+            models=(Model("cheap-model", frozenset({"text", "fast"})),),
+            cost_tier="free",
+            key_env="BRAVO_KEY",
+        ),
+    ]
+
+
+def _start_rotation_server(transport: FakeTransport, **overrides):
+    config = ProxyConfig(
+        providers=_two_free_providers(),
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        env={
+            "SWITCHBOARD_AUTH_TOKEN": TOKEN,
+            "BRAVO_KEY": "sk-bravo",
+            "ALPHA_KEY": "sk-alpha",
+        },
+        timeout_s=10.0,
+        rotation_enabled=True,
+        **overrides,
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=transport)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[0], server.server_address[1]
+    return server, f"http://{host}:{port}"
+
+
+def test_rotation_round_robins_free_tier_across_requests() -> None:
+    transport = FakeTransport([_ok_response(), _ok_response()])
+    server, base = _start_rotation_server(transport)
+    try:
+        for _ in range(2):
+            status, payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+                auth="Bearer " + TOKEN,
+            )
+            assert status == 200, payload
+    finally:
+        server.shutdown()
+        server.server_close()
+    urls = [call.url for call in transport.calls]
+    assert any("alpha.example" in u for u in urls)
+    assert any("bravo.example" in u for u in urls)
+
+
+def test_429_throttles_provider_and_rotates_to_next() -> None:
+    transport = FakeTransport(
+        [
+            (429, {"error": {"message": "rate limited", "type": "rate_limit_error"}}),
+            _ok_response(),
+            _ok_response(),
+        ]
+    )
+    server, base = _start_rotation_server(transport, rotation_backoff_s=60.0)
+    try:
+        # First request: alpha (first rotation slot) returns 429 -> failover to
+        # bravo, and alpha is parked for the backoff window.
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200, payload
+        # Second request: alpha is throttled, so routing goes straight to bravo.
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            auth="Bearer " + TOKEN,
+        )
+        assert status == 200, payload
+    finally:
+        server.shutdown()
+        server.server_close()
+    alphas = [c for c in transport.calls if "alpha.example" in c.url]
+    bravos = [c for c in transport.calls if "bravo.example" in c.url]
+    assert len(alphas) == 1
+    assert len(bravos) == 2
+
+
 def test_models_list_reports_pool_context() -> None:
     server, base = _start_server(None, FakeTransport())
     try:

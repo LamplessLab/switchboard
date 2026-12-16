@@ -58,7 +58,12 @@ from switchboard.cost import (
     gate,
     user_gate,
 )
-from switchboard.dashboard import collect_dashboard_data, load_rows, render_dashboard_html
+from switchboard.dashboard import (
+    collect_dashboard_data,
+    history_page,
+    load_rows,
+    render_dashboard_html,
+)
 from switchboard.exec_upstream import call_upstream
 from switchboard.logging import default_logger
 from switchboard.price_overrides import (
@@ -218,6 +223,16 @@ class ProxyConfig:
     # PLAN 9.1: ε-greedy exploration rate for free-tier models.
     # Default 0.1 means ~10% of free-tier requests explore among capable models.
     free_epsilon: float = 0.1
+    # PLAN 10.1: provider rotation. When enabled, the free tier cycles
+    # through equal-tier candidates (weighted by rank) instead of always
+    # picking the top one, and a 429 from an upstream parks that provider in
+    # ``throttled_until`` for ``rotation_backoff_s`` so bursty limits are
+    # spread across the pool instead of hammering one upstream.
+    rotation_enabled: bool = False
+    rotation_weighted: bool = True
+    rotation_backoff_s: float = 30.0
+    rotation_cursors: dict[tuple[str, str], int] = field(default_factory=dict, repr=False)
+    throttled_until: dict[str, float] = field(default_factory=dict, repr=False)
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
     ledger: list[dict[str, object]] = field(default_factory=list)
     # PLAN 5.2: per-user ceiling + window, from config auth.caps_per_user.
@@ -317,6 +332,14 @@ def _query_token(path: str) -> str | None:
     if values:
         return values[0]
     return None
+
+
+def _query_param(path: str, key: str, default: str = "") -> str:
+    """First value of a query parameter, or ``default`` when absent."""
+    values = parse_qs(urlsplit(path).query).get(key)
+    if values:
+        return values[0]
+    return default
 
 
 def _token_matches(presented: str, expected: str) -> bool:
@@ -435,6 +458,45 @@ def _filter_by_context(candidates: list[Candidate], est_tokens: int) -> list[Can
     return fitting or candidates
 
 
+def _filter_throttled(
+    candidates: list[Candidate], throttled_until: Mapping[str, float], now: float
+) -> list[Candidate]:
+    """Drop providers currently cooling down from a 429 (fail-open).
+
+    If every candidate is throttled the input is returned unchanged: a
+    throttle is a congestion signal, not proof the task cannot be served,
+    so routing never dead-ends on a fully-throttled pool.
+    """
+    if not throttled_until:
+        return candidates
+    active = [c for c in candidates if throttled_until.get(c.provider, 0.0) <= now]
+    return active or candidates
+
+
+def _rotation_pick(
+    candidates: list[Candidate], cursor: int, weighted: bool
+) -> tuple[Candidate, int]:
+    """Weighted round-robin pick across a tier, returning (chosen, next_cursor).
+
+    Each candidate occupies ``weight`` slots in the cycle (rank, clamped to
+    [1, 8], or 1 when ``weighted`` is off) so higher-ranked models see more
+    traffic while every candidate is still visited each orbit. The cursor
+    advances one slot per call, so consecutive requests spread across the
+    pool instead of hammering a single upstream.
+    """
+    weights: list[int] = []
+    for candidate in candidates:
+        rank = int(getattr(candidate.model, "rank", 0) or 0)
+        weights.append(max(1, min(8, rank)) if weighted else 1)
+    total = sum(weights)
+    slot = cursor % total
+    for index, weight in enumerate(weights):
+        if slot < weight:
+            return candidates[index], cursor + 1
+        slot -= weight
+    return candidates[0], cursor + 1
+
+
 def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candidate:
     class_name = _infer_class(payload)
     requested = _resolve_model_name(payload)
@@ -463,6 +525,11 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             and not model_state.probe_in_flight
         ):
             available.append(candidate)
+    if requested is None:
+        # Throttle (429 backoff) applies to implicit routing only; an
+        # explicit model request still tries that provider so a throttled
+        # provider is never silently swapped for a different model.
+        available = _filter_throttled(available, config.throttled_until, now)
     ranked = available
     if requested is not None:
         # Match against the capability-filtered ranking BEFORE the breaker
@@ -514,15 +581,26 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
     # Thompson-sampling availability routing.
     free_candidates = [c for c in ranked if c.cost_tier == "free"]
     if free_candidates:
-        # ε-greedy exploration among free candidates. With probability epsilon
-        # pick uniformly; otherwise pick the highest-ranked (most capable).
-        eps = getattr(config, "free_epsilon", 0.1)
-        if eps > 0.0 and config.rng.random() < eps:
-            idx = int(config.rng.random() * len(free_candidates))
-            idx = min(idx, len(free_candidates) - 1)
-            chosen = free_candidates[idx]
+        if getattr(config, "rotation_enabled", False) and len(free_candidates) >= 2:
+            # Weighted round-robin across the free tier: cycle through the
+            # candidates so bursty limits spread over the whole pool instead
+            # of hammering the single highest-ranked model.
+            key = ("free", class_name)
+            cursor = config.rotation_cursors.get(key, 0)
+            chosen, nxt = _rotation_pick(
+                free_candidates, cursor, getattr(config, "rotation_weighted", True)
+            )
+            config.rotation_cursors[key] = nxt
         else:
-            chosen = free_candidates[0]
+            # ε-greedy exploration among free candidates. With probability epsilon
+            # pick uniformly; otherwise pick the highest-ranked (most capable).
+            eps = getattr(config, "free_epsilon", 0.1)
+            if eps > 0.0 and config.rng.random() < eps:
+                idx = int(config.rng.random() * len(free_candidates))
+                idx = min(idx, len(free_candidates) - 1)
+                chosen = free_candidates[idx]
+            else:
+                chosen = free_candidates[0]
     else:
         members = [Member(candidate=c) for c in ranked]
         decision = choose(
@@ -1219,7 +1297,7 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0].rstrip("/")
         presented: str | None = None
         authorized = False
-        if path in ("/dashboard", "/dashboard/stats"):
+        if path in ("/dashboard", "/dashboard/stats", "/dashboard/history"):
             # PLAN 9.2: the dashboard routes also accept ?token=<key>;
             # a Bearer header takes precedence. In keys mode the admin
             # token is not a user key, so it is accepted directly here.
@@ -1298,6 +1376,18 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/dashboard/stats":
             self._send_json(HTTPStatus.OK, self._dashboard_data())
+            self._log_request(klass="text", outcome="ok")
+            return
+        if path == "/dashboard/history":
+            # One newest-first page of the full call log, so the pager can
+            # reach older requests beyond the 50-row stats cap without
+            # shipping the whole log on every 5s poll.
+            try:
+                offset = max(0, int(_query_param(self.path, "offset", "0")))
+                limit = max(0, int(_query_param(self.path, "limit", "10")))
+            except ValueError:
+                offset, limit = 0, 10
+            self._send_json(HTTPStatus.OK, history_page(load_rows(), offset=offset, limit=limit))
             self._log_request(klass="text", outcome="ok")
             return
         if path == "/api/providers":
@@ -1832,6 +1922,12 @@ class _Handler(BaseHTTPRequestHandler):
                     # Keep the request's failover behavior if quarantine cannot
                     # be persisted; the breaker still protects this process.
                     pass
+            if status == 429 and getattr(self.config, "rotation_enabled", False):
+                # Rotation: park the throttled upstream for the backoff window
+                # so subsequent requests rotate to other providers instead of
+                # hammering the one that just rate-limited.
+                throttle_for = float(getattr(self.config, "rotation_backoff_s", 30.0))
+                self.config.throttled_until[chosen_provider] = self.config.now() + throttle_for
             if failover_worthy:
                 last_status = status
                 last_upstream = (
@@ -1846,6 +1942,7 @@ class _Handler(BaseHTTPRequestHandler):
             # once bytes flow, a mid-stream upstream error is the
             # upstream's problem (clients see truncated SSE, breakers
             # record the outcome).
+            self.config.throttled_until.pop(chosen_provider, None)
             if isinstance(upstream, (_SSEStream, bytes)):
                 model_key = _model_breaker_key(candidate)
                 if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:

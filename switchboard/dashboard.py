@@ -246,7 +246,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                     </h2>
                     <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">per upstream</span>
                 </div>
-                <div id="breaker-grid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3"></div>
+                <div id="breaker-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
             </section>
 
             <!-- SECTION 3: USAGE BREAKDOWN -->
@@ -258,9 +258,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                     <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">full configured pool</span>
                 </div>
 
-                <div class="corner-frame overflow-x-auto">
+                <div class="corner-frame">
                     <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
-                    <table class="w-full border-collapse text-left min-w-[780px]">
+                    <table class="w-full border-collapse text-left">
                         <thead>
                             <tr class="border-b border-[#EBEBEB] text-[10.5px] font-mono uppercase tracking-wider text-neutral-500">
                                 <th class="py-3 px-4 font-medium w-[34%] border-r border-[#EBEBEB]">MODEL / PROVIDER</th>
@@ -280,12 +280,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                     <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
                         <span class="text-neutral-400 font-normal tracking-tighter">//</span> Call history
                     </h2>
-                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">last 50 requests</span>
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">last <span id="history-total">—</span> requests</span>
                 </div>
 
-                <div class="corner-frame overflow-x-auto">
+                <div class="corner-frame">
                     <span class="corner-bottom-left"></span><span class="corner-bottom-right"></span>
-                    <table class="w-full border-collapse text-left min-w-[960px]">
+                    <table class="w-full border-collapse text-left">
                         <thead>
                             <tr class="border-b border-[#EBEBEB] text-[10.5px] font-mono uppercase tracking-wider text-neutral-500">
                                 <th class="py-3 px-4 font-medium">TIME</th>
@@ -360,7 +360,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
         });
       }
-      var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "siliconflow": "SiliconFlow", "openrouter": "OpenRouter" };
+      var PROVIDER_LABELS = { "meridian": "Inception Labs", "nvidia-nim": "NVIDIA NIM", "openrouter": "OpenRouter" };
       function providerLabel(p) { return PROVIDER_LABELS[p] || p; }
 
       // ---- Overview numbers ----
@@ -461,7 +461,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (!tbody) { return; }
         var pool = data.all_models || [];
         var poolTotal = pool.reduce(function (a, m) { return a + (m.requests || 0); }, 0);
-        var providerColor = { "nvidia-nim": "bg-[#8E6FF7]", "meridian": "bg-[#5DD1B8]", "siliconflow": "bg-[#E99F61]" };
+        var providerColor = { "nvidia-nim": "bg-[#8E6FF7]", "meridian": "bg-[#5DD1B8]" };
         var groups = {};
         pool.forEach(function (m) {
           (groups[m.provider] = groups[m.provider] || []).push(m);
@@ -511,13 +511,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         tbody.innerHTML = html || "<tr><td colspan='4' class='py-6 px-4 text-neutral-400 font-mono text-[12px]'>no models configured</td></tr>";
       }
 
-      // ---- Call history log table with pagination ----
-      var allLogs = [];
-      var currentPage = 1;
-      var pageSize = 10;
+      // ---- Call history: server-backed pagination over the full log ----
+      var historyPage = 1;
+      var historySize = 10;
+      var historyTotal = 0;
 
-      function renderLogs(data) {
-      allLogs = (data.recent_requests || []).map(function (r) {
+      function fmtLogRow(r) {
         var d = new Date(r.ts * 1000);
         var time = String(d.getMonth() + 1).padStart(2, "0") + "-" +
           String(d.getDate()).padStart(2, "0") + " " +
@@ -532,20 +531,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           status: r.outcome,
           cost: fmtMoney(r.spend_usd)
         };
-      });
-      var maxPage = Math.max(1, Math.ceil(allLogs.length / pageSize));
-      if (currentPage > maxPage) { currentPage = maxPage; }
-      renderLogsTable();
       }
 
-      function renderLogsTable() {
+      function renderHistoryRows(rows) {
         var tbody = document.getElementById("logs-tbody");
         if (!tbody) { return; }
         tbody.innerHTML = "";
-        var startIdx = (currentPage - 1) * pageSize;
-        var visible = allLogs.slice(startIdx, startIdx + pageSize);
-        setText("showing-count", String(visible.length));
-        visible.forEach(function (log) {
+        rows.forEach(function (r) {
+          var log = fmtLogRow(r);
           var ok = log.status === "ok";
           var tr = document.createElement("tr");
           tr.className = "hover:bg-neutral-50/80 transition-colors";
@@ -560,24 +553,55 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             "<td class='py-3.5 px-4 font-mono text-[12px] text-[#111111] text-right whitespace-nowrap'>" + log.cost + "</td>";
           tbody.appendChild(tr);
         });
+        setText("showing-count", String(rows.length));
+        setText("history-total", String(historyTotal));
+      }
+
+      function updateNav() {
         var prevBtn = document.getElementById("prev-btn");
         var nextBtn = document.getElementById("next-btn");
+        var maxPage = Math.max(1, Math.ceil(historyTotal / historySize));
+        if (historyPage > maxPage) { historyPage = maxPage; }
+        var atFirst = historyPage <= 1;
+        var atLast = historyPage >= maxPage;
         if (prevBtn) {
-          prevBtn.disabled = currentPage === 1;
+          prevBtn.disabled = atFirst;
           prevBtn.className = "h-8 px-3 border border-[#EBEBEB] rounded text-[12px] font-medium " +
-            (currentPage === 1 ? "text-neutral-400 bg-white cursor-not-allowed" : "text-[#111111] bg-white hover:border-neutral-300 hover:bg-neutral-50 cursor-pointer transition-colors") +
+            (atFirst ? "text-neutral-400 bg-white cursor-not-allowed" : "text-[#111111] bg-white hover:border-neutral-300 hover:bg-neutral-50 cursor-pointer transition-colors") +
             " flex items-center gap-1";
         }
         if (nextBtn) {
-          var hasMore = startIdx + pageSize < allLogs.length;
-          nextBtn.disabled = !hasMore;
+          nextBtn.disabled = atLast;
           nextBtn.className = "h-8 px-3 border border-[#EBEBEB] rounded text-[12px] font-medium " +
-            (!hasMore ? "text-neutral-400 bg-white cursor-not-allowed" : "text-[#111111] bg-white hover:border-neutral-300 hover:bg-neutral-50 cursor-pointer transition-colors") +
+            (atLast ? "text-neutral-400 bg-white cursor-not-allowed" : "text-[#111111] bg-white hover:border-neutral-300 hover:bg-neutral-50 cursor-pointer transition-colors") +
             " flex items-center gap-1";
         }
       }
-      function changePage(delta) { currentPage += delta; renderLogsTable(); }
-      function updatePageSize(val) { pageSize = parseInt(val, 10); currentPage = 1; renderLogsTable(); }
+
+      function fetchHistory(page, size) {
+        var offset = Math.max(0, (page - 1) * size);
+        fetch("/dashboard/history?offset=" + offset + "&limit=" + size + window.location.search, { cache: "no-store" })
+          .then(function (resp) { return resp.ok ? resp.json() : null; })
+          .then(function (pg) {
+            if (!pg) { return; }
+            historyTotal = Number(pg.total) || 0;
+            historyPage = page;
+            historySize = size;
+            renderHistoryRows(pg.requests || []);
+            updateNav();
+          })
+          .catch(function () {});
+      }
+
+      function changePage(delta) {
+        var maxPage = Math.max(1, Math.ceil(historyTotal / historySize));
+        var next = Math.min(Math.max(1, historyPage + delta), maxPage);
+        fetchHistory(next, historySize);
+      }
+      function updatePageSize(val) {
+        historySize = parseInt(val, 10) || 10;
+        fetchHistory(1, historySize);
+      }
       window.changePage = changePage;
       window.updatePageSize = updatePageSize;
 
@@ -588,7 +612,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         renderOverview(data);
         renderBreakers(data);
         renderBreakdown(data);
-        renderLogs(data);
+        fetchHistory(historyPage, historySize);
       }
       render(DASHBOARD_DATA);
 

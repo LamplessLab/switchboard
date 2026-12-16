@@ -98,6 +98,7 @@ do not have its key.
 | `decision_model` | mapping | no | Optional model-assisted request classifier. See [`decision_model`](#decision_model). |
 | `decider_model` | string | no | Model slug used by the decider health probe; defaults to `perplexity/pplx-decider-v1.3:free`. |
 | `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
+| `rotation` | mapping | no | Provider rotation: spread free-tier traffic across the pool and back off throttled upstreams. See [`rotation`](#rotation). |
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
@@ -394,6 +395,35 @@ request; a success closes it, a failure re-opens it for another cooldown.
 5xx responses count as failures; 4xx pass through without tripping the
 breaker. Breaker state is in memory and per process.
 
+## `rotation`
+
+The `rotation` block turns on provider rotation for the free tier. Two
+mechanisms compose to spread traffic that a single hot upstream would
+otherwise absorb:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | boolean | no | When `true`, the free tier cycles through equal-cost candidates instead of always picking the highest-ranked one (default `false`). |
+| `weighted` | boolean | no | Weight the rotation by each model's rank (higher rank gets more slots, every candidate still visited), or use strict round-robin (default `true`). |
+| `backoff_s` | number > 0 | no | How long a provider that answered `429` is parked before it is eligible again (default 30). |
+
+Example:
+
+```yaml
+rotation:
+  enabled: true
+  weighted: true
+  backoff_s: 30
+```
+
+With `enabled: true`, consecutive free-tier requests advance a per-class
+cursor across the tier's candidates, so each upstream's per-minute quota
+lasts longer and aggregate throughput rises. A `429` from an upstream is
+not treated as a hard failure here: the provider is parked for
+`backoff_s` seconds and routing rotates to the next candidate; when every
+candidate is throttled the pool's normal order is used rather than
+failing. An explicit model request always still tries the named provider.
+
 ## Environment substitution
 
 Any string value may contain one or more `${NAME}` references. Substitution is
@@ -459,6 +489,7 @@ spend_caps
 spend_caps.ceiling_usd
 spend_caps.window_s
 free_epsilon
+rotation
 expose_models
 timeouts
 circuit_breaker
