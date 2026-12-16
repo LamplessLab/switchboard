@@ -38,7 +38,7 @@ def test_health_reports_configured_pool_and_caps() -> None:
                     "requests": 0,
                     "success_rate": 0.0,
                     "health": "unknown",
-                    "latency_ms": {"p50": 0.0, "p95": 0.0, "n": 0},
+                        "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
                 },
                 {
                     "model": "pricey-model",
@@ -46,7 +46,7 @@ def test_health_reports_configured_pool_and_caps() -> None:
                     "requests": 0,
                     "success_rate": 0.0,
                     "health": "unknown",
-                    "latency_ms": {"p50": 0.0, "p95": 0.0, "n": 0},
+                        "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
                 },
             ],
         }
@@ -198,7 +198,7 @@ def test_health_models_section_reflects_server_log(tmp_path, monkeypatch):
         assert pricey["requests"] == 1
         assert pricey["health"] == "healthy"
         assert pricey["success_rate"] == 1.0
-        assert pricey["latency_ms"] == {"p50": 900.0, "p95": 900.0, "n": 1}
+        assert pricey["latency_ms"] == {"p50": 900.0, "p95": 900.0, "p99": 900.0, "n": 1}
     finally:
         server.shutdown()
         server.server_close()
