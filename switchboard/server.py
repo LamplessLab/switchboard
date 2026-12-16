@@ -124,7 +124,7 @@ _CAPACITY_RE = re.compile(
 def latency_percentiles(samples: Sequence[float]) -> dict[str, float | int]:
     """Summarize samples using linearly interpolated percentiles."""
     if not samples:
-        return {"p50": 0.0, "p95": 0.0, "n": 0}
+        return {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0}
     ordered = sorted(samples)
 
     def percentile(fraction: float) -> float:
@@ -133,7 +133,7 @@ def latency_percentiles(samples: Sequence[float]) -> dict[str, float | int]:
         upper = min(lower + 1, len(ordered) - 1)
         return float(ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower))
 
-    return {"p50": percentile(0.5), "p95": percentile(0.95), "n": len(ordered)}
+    return {"p50": percentile(0.5), "p95": percentile(0.95), "p99": percentile(0.99), "n": len(ordered)}
 
 
 def _health_label(ok: int, total: int) -> str:
@@ -175,7 +175,7 @@ def model_health_over_log(
             if name in seen:
                 continue
             seen.add(name)
-            group = by_model.get(name, [])
+            group = sorted(by_model.get(name, []), key=lambda record: record.ts, reverse=True)[:100]
             total = len(group)
             ok = sum(1 for record in group if record.outcome == "ok")
             measured = sum(1 for record in group if record.outcome != "client_disconnect")

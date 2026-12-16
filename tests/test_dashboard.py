@@ -280,6 +280,9 @@ def test_missing_or_empty_log_renders_zeros(tmp_path: Path) -> None:
         }
     ]
     assert all(entry["requests"] == 0 for entry in missing["classes"])
+    model = missing["all_models"][0]
+    assert model["health"] == "unknown"
+    assert model["latency_ms"] == {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0}
 
     empty = tmp_path / "empty.jsonl"
     empty.write_text("", encoding="utf-8")
@@ -384,6 +387,9 @@ def test_collect_dashboard_data_reads_jsonl_log(tmp_path: Path) -> None:
     assert data["tokens_in_24h"] == 90
     assert data["tokens_out_24h"] == 60
     assert data["tokens_total_24h"] == 150
+    model = data["all_models"][0]
+    assert model["health"] == "degraded"
+    assert model["latency_ms"] == {"p50": 15.0, "p95": 19.5, "p99": 19.9, "n": 2}
     by_class = {entry["class"]: entry["requests"] for entry in data["classes"]}
     assert by_class == {"default": 0, "fast": 0, "long": 0, "text": 2, "vision": 0}
 

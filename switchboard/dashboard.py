@@ -44,6 +44,7 @@ LOG_PATH_ENV = "SWITCHBOARD_LOG_FILE"
 DEFAULT_LOG_PATH = Path("server.log")
 
 RECENT_REQUEST_LIMIT = 50
+MODEL_HEALTH_WINDOW = 100
 
 Clock = Callable[[], float]
 
@@ -498,7 +499,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             html += "<tr class='hover:bg-neutral-50/70 transition-colors'>" +
               "<td class='py-3 px-4 border-r border-[#EBEBEB]'>" +
                 "<div class='font-medium text-[#111111]'>" + esc(m.model) + availTag + "</div>" +
-                "<div class='text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 mt-0.5'>" + esc(providerLabel(prov)) + " · " + esc(tier) + " · r" + (m.rank || 0) + "</div>" +
+                "<div class='text-[10.5px] font-mono uppercase tracking-wider text-neutral-400 mt-0.5'>" + esc(providerLabel(prov)) + " · " + esc(tier) + " · r" + (m.rank || 0) + " · " + esc(m.health || "unknown") + " · p50 " + fmtMs((m.latency_ms || {}).p50 || 0) + " / p95 " + fmtMs((m.latency_ms || {}).p95 || 0) + " / p99 " + fmtMs((m.latency_ms || {}).p99 || 0) + "</div>" +
               "</td>" +
               "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111]'>" + (m.requests || 0).toLocaleString("en-US") + "</td>" +
               "<td class='py-3 px-4 text-right font-mono text-[12px] font-semibold text-[#111111] border-r border-[#EBEBEB]'>" + fmtTok(m.tokens || 0) + "</td>" +
@@ -770,6 +771,18 @@ def _finite_number(value: object) -> float | None:
     return number
 
 
+def _latency_percentiles(records: Sequence[RequestRecord]) -> dict[str, float | int]:
+    values = sorted(record.latency_ms for record in records)
+    def at(fraction: float) -> float:
+        if not values:
+            return 0.0
+        pos = (len(values) - 1) * fraction
+        lo = int(pos)
+        hi = min(lo + 1, len(values) - 1)
+        return float(values[lo] + (values[hi] - values[lo]) * (pos - lo))
+    return {"p50": at(.5), "p95": at(.95), "p99": at(.99), "n": len(values)}
+
+
 def parse_request_record(raw: object) -> RequestRecord | None:
     """Parse one log line's JSON value; ``None`` when the line is skipped.
 
@@ -1015,6 +1028,7 @@ def build_dashboard_data(
     for provider, model in pool:
         name = model.name
         group = [record for record in record_list if record.model == name]
+        recent_model = sorted(group, key=lambda record: record.ts, reverse=True)[:MODEL_HEALTH_WINDOW]
         requests = len(group)
         group_tokens_in = sum(record.tokens_in for record in group)
         group_tokens_out = sum(record.tokens_out for record in group)
@@ -1049,12 +1063,8 @@ def build_dashboard_data(
                 "avg_latency_ms": avg_latency_ms,
                 "success_rate": success_rate,
                 "tokens": group_tokens_in + group_tokens_out,
-                "health": breaker_state_label(
-                    breaker_states.get(provider.name, BreakerState()),
-                    current,
-                    failure_threshold=failure_threshold,
-                    cooldown_s=cooldown_s,
-                ),
+                "health": ("unknown" if not recent_model else "healthy" if all(r.outcome == "ok" for r in recent_model if r.outcome != "client_disconnect") and any(r.outcome != "client_disconnect" for r in recent_model) else "degraded"),
+                "latency_ms": _latency_percentiles(recent_model),
             }
         )
 
