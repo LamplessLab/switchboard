@@ -134,7 +134,12 @@ def latency_percentiles(samples: Sequence[float]) -> dict[str, float | int]:
         upper = min(lower + 1, len(ordered) - 1)
         return float(ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower))
 
-    return {"p50": percentile(0.5), "p95": percentile(0.95), "p99": percentile(0.99), "n": len(ordered)}
+    return {
+        "p50": percentile(0.5),
+        "p95": percentile(0.95),
+        "p99": percentile(0.99),
+        "n": len(ordered),
+    }
 
 
 def _health_label(ok: int, total: int) -> str:
@@ -1865,8 +1870,13 @@ class _Handler(BaseHTTPRequestHandler):
             attempt_started = time.perf_counter()
             try:
                 status, upstream = call_upstream(
-                    provider, forward, float(timeout), self.transport, self.config.env,
-                    self.config.exec_semaphore, self.config.exec_queue_timeout_s,
+                    provider,
+                    forward,
+                    float(timeout),
+                    self.transport,
+                    self.config.env,
+                    self.config.exec_semaphore,
+                    self.config.exec_queue_timeout_s,
                 )
             except Exception as exc:
                 saturation_only = False
@@ -1923,8 +1933,7 @@ class _Handler(BaseHTTPRequestHandler):
                 )
             )
             exec_saturated = (
-                status == HTTPStatus.SERVICE_UNAVAILABLE
-                and error_message == "exec queue saturated"
+                status == HTTPStatus.SERVICE_UNAVAILABLE and error_message == "exec queue saturated"
             )
             if exec_saturated:
                 saturation_only = attempted_candidates == 1 or saturation_only
@@ -1946,8 +1955,7 @@ class _Handler(BaseHTTPRequestHandler):
             # A successful HTTP status is not a successful streaming request
             # until the response body has been consumed without error.
             if not exec_saturated and (
-                failover_worthy
-                or not (status < 400 and isinstance(upstream, (_SSEStream, bytes)))
+                failover_worthy or not (status < 400 and isinstance(upstream, (_SSEStream, bytes)))
             ):
                 self.config.breaker_states[chosen_provider] = breaker_transition(
                     self.config.breaker_states.get(chosen_provider, BreakerState()),

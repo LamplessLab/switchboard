@@ -52,7 +52,12 @@ def test_latency_window_evicts_oldest_and_is_per_model() -> None:
     windows["alpha/model-a"].append(101.0)
     assert len(windows["alpha/model-a"]) == LATENCY_WINDOW_SIZE
     assert windows["alpha/model-a"][0] == 2
-    assert latency_percentiles(windows["bravo/model-a"]) == {"p50": 900.0, "p95": 900.0, "p99": 900.0, "n": 1}
+    assert latency_percentiles(windows["bravo/model-a"]) == {
+        "p50": 900.0,
+        "p95": 900.0,
+        "p99": 900.0,
+        "n": 1,
+    }
 
 
 AUTH_TOKEN = "sk-secret-token-123"
