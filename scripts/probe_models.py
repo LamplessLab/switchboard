@@ -100,8 +100,18 @@ def ping(
     for attempt in range(2):
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                response.read()
-                return True, time.perf_counter() - started, ""
+                raw = response.read()
+            try:
+                payload = json.loads(raw)
+            except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+                payload = None
+            if isinstance(payload, dict) and "model" in payload and payload["model"] != ref.model:
+                return (
+                    False,
+                    time.perf_counter() - started,
+                    f"substituted:{payload['model']}",
+                )
+            return True, time.perf_counter() - started, ""
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:200]
             try:
@@ -185,15 +195,17 @@ def main(argv: list[str] | None = None) -> int:
 
     def report(index: int, ref: ModelRef, outcome: tuple[bool, float, str]) -> None:
         ok, latency, detail = outcome
+        substituted = detail.startswith("substituted:")
         result = {
             "model": ref.model,
             "provider": ref.provider,
             "ok": ok,
+            "status": "substituted" if substituted else "ok" if ok else "error",
             "latency_s": latency,
             "detail": detail,
         }
         results[index] = result
-        mark = "ok " if ok else "ERR"
+        mark = "ok " if ok else "SUB" if substituted else "ERR"
         line = f"  {mark} {ref.provider}/{ref.model} — {latency:.1f}s"
         if not ok:
             line += f" — {detail}"
@@ -226,10 +238,11 @@ def main(argv: list[str] | None = None) -> int:
 
     final_results = [result for result in results if result is not None]
     failures = sum(not result["ok"] for result in final_results)
+    substituted = sum(result["detail"].startswith("substituted:") for result in final_results)
     worst_latency = max((result["latency_s"] for result in final_results), default=0.0)
     print(
-        f"summary: {len(final_results) - failures} ok, {failures} ERR; "
-        f"worst latency {worst_latency:.1f}s"
+        f"summary: {len(final_results) - failures} ok, {failures} ERR "
+        f"({substituted} substituted); worst latency {worst_latency:.1f}s"
     )
 
     if args.json is not None:
