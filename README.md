@@ -186,12 +186,13 @@ switchboard probe                      # ping every upstream (writes data/probe.
 ```
 
 For a hosted pool, `python scripts/probe_models.py` probes configured models
-with up to four simultaneous requests. Use `--concurrency 1` for serial
+with up to two simultaneous requests (keep this at or below the exec
+concurrency cap; saturation 503s can trip model breakers). Use `--concurrency 1` for serial
 behavior, or `--concurrency N` to set the in-flight limit. `--json PATH`
 writes each model's provider, result, latency, and detail as JSON. For example:
 
 ```
-python scripts/probe_models.py --concurrency 4 --json /tmp/model-probe.json
+python scripts/probe_models.py --concurrency 2 --json /tmp/model-probe.json
 ```
 
 

@@ -152,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--timeout", type=float, default=PING_TIMEOUT_S)
     parser.add_argument(
-        "--concurrency", type=int, default=4,
+        "--concurrency", type=int, default=2,
         help="maximum simultaneous model probes (1 is serial)",
     )
     parser.add_argument(
