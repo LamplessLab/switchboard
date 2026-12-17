@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -187,6 +188,38 @@ def test_timeout_is_504_and_kills_the_child() -> None:
     status, payload = exec_transport(provider, _body(), 0.5)
     assert status == 504
     assert "timed out" in _error_payload(payload)["error"]["message"]
+
+
+def test_exec_calls_serialize_at_semaphore_limit() -> None:
+    provider = _exec_provider(PY, "-c", "import time; time.sleep(.25); print('ok')")
+    semaphore = threading.BoundedSemaphore(1)
+    results: list[int] = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(exec_transport(provider, _body(), 5, semaphore)[0])
+        )
+        for _ in range(2)
+    ]
+    started = time.monotonic()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == [200, 200]
+    assert time.monotonic() - started >= 0.45
+
+
+def test_exec_queue_saturation_returns_503() -> None:
+    provider = _exec_provider(PY, "-c", "print('ok')")
+    semaphore = threading.BoundedSemaphore(1)
+    assert semaphore.acquire()
+    started = time.monotonic()
+    status, payload = exec_transport(provider, _body(), 5, semaphore, 0.05)
+    assert status == 503
+    assert _error_payload(payload)["error"]["type"] == "upstream_error"
+    assert _error_payload(payload)["error"]["message"] == "exec queue saturated"
+    assert time.monotonic() - started >= 0.04
+    semaphore.release()
 
 
 def test_malformed_request_is_400_without_running_the_cli() -> None:

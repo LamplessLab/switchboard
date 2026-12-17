@@ -27,6 +27,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -172,7 +173,11 @@ def _completion(model: str, text: str, prompt: str, *, stream: bool) -> dict[str
 
 
 def exec_transport(
-    provider: Provider, body: Mapping[str, Any], timeout: float
+    provider: Provider,
+    body: Mapping[str, Any],
+    timeout: float,
+    semaphore: threading.BoundedSemaphore | None = None,
+    queue_timeout: float = 30.0,
 ) -> tuple[int, dict[str, Any] | bytes]:
     """Run an exec provider's CLI for one chat request.
 
@@ -193,6 +198,9 @@ def exec_transport(
 
     argv, stdin_text = build_command(command, prompt, model)
     budget = max(1.0, float(timeout))
+    acquired = semaphore is None or semaphore.acquire(timeout=max(0.0, queue_timeout))
+    if not acquired:
+        return 503, _error("exec queue saturated")
     try:
         proc = subprocess.Popen(  # noqa: S603 - argv only, no shell
             argv,
@@ -205,29 +213,36 @@ def exec_transport(
             start_new_session=True,
         )
     except FileNotFoundError:
+        if semaphore is not None:
+            semaphore.release()
         return 502, _error(f"exec provider {provider.name!r}: command not found: {argv[0]!r}")
     except OSError as exc:
+        if semaphore is not None:
+            semaphore.release()
         return 502, _error(f"exec provider {provider.name!r}: failed to start: {exc}")
-
     try:
-        stdout, stderr = proc.communicate(stdin_text, timeout=budget)
-    except subprocess.TimeoutExpired:
-        # Kill the whole process group: agent CLIs spawn children.
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        proc.communicate()
-        return 504, _error(f"exec provider {provider.name!r}: timed out after {budget:.0f}s")
+            stdout, stderr = proc.communicate(stdin_text, timeout=budget)
+        except subprocess.TimeoutExpired:
+            # Kill the whole process group: agent CLIs spawn children.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.communicate()
+            return 504, _error(f"exec provider {provider.name!r}: timed out after {budget:.0f}s")
 
-    if proc.returncode != 0:
-        detail = _clean(stderr)[-_ERROR_TAIL:] or _clean(stdout)[-_ERROR_TAIL:]
-        suffix = f": {detail}" if detail else ""
-        return 502, _error(f"exec provider {provider.name!r} exited {proc.returncode}{suffix}")
-    text = _clean(stdout)
-    if not text:
-        return 502, _error(f"exec provider {provider.name!r}: produced no output")
-    return 200, _completion(model, text, prompt, stream=bool(body.get("stream")))
+        if proc.returncode != 0:
+            detail = _clean(stderr)[-_ERROR_TAIL:] or _clean(stdout)[-_ERROR_TAIL:]
+            suffix = f": {detail}" if detail else ""
+            return 502, _error(f"exec provider {provider.name!r} exited {proc.returncode}{suffix}")
+        text = _clean(stdout)
+        if not text:
+            return 502, _error(f"exec provider {provider.name!r}: produced no output")
+        return 200, _completion(model, text, prompt, stream=bool(body.get("stream")))
+    finally:
+        if semaphore is not None:
+            semaphore.release()
 
 
 def call_upstream(
@@ -236,10 +251,12 @@ def call_upstream(
     timeout: float,
     transport: Any,
     env: Mapping[str, str],
+    exec_semaphore: threading.BoundedSemaphore | None = None,
+    exec_queue_timeout_s: float = 30.0,
 ) -> tuple[int, Any]:
     """Send one request to ``provider``: HTTP for local/remote, subprocess for exec."""
     if provider.kind == KIND_EXEC:
-        return exec_transport(provider, body, timeout)
+        return exec_transport(provider, body, timeout, exec_semaphore, exec_queue_timeout_s)
     key = provider.resolve_key(dict(env))
     headers = {"Content-Type": "application/json"}
     if key:

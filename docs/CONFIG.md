@@ -100,6 +100,8 @@ do not have its key.
 | `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
 | `rotation` | mapping | no | Provider rotation: spread free-tier traffic across the pool and back off throttled upstreams. See [`rotation`](#rotation). |
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
+| `exec_max_concurrent` | integer | no | Maximum concurrent `exec` provider subprocesses across the hub; further requests queue. Must be >= 1. Defaults to `3`. |
+| `exec_queue_timeout_s` | number | no | Seconds a request may wait for an exec slot before the hub answers `503 exec queue saturated`. Defaults to `30`. |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
 
@@ -202,6 +204,9 @@ How a request is served:
   put progress banners there, not on stdout.
 - No shell is involved: `command` is an argv list, so quoting is exact and
   nothing is injected by the prompt.
+- Exec subprocesses are capped hub-wide by `exec_max_concurrent` (default 3).
+  Extra requests wait up to `exec_queue_timeout_s` seconds for a slot, then
+  get `503 exec queue saturated` instead of saturating the machine.
 
 Limits worth knowing:
 
@@ -491,6 +496,8 @@ spend_caps.window_s
 free_epsilon
 rotation
 expose_models
+exec_max_concurrent
+exec_queue_timeout_s
 timeouts
 circuit_breaker
 decision_model
