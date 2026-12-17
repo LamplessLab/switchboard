@@ -27,6 +27,8 @@ _TOP_LEVEL_FIELDS = {
     "free_epsilon",
     "rotation",
     "expose_models",
+    "exec_max_concurrent",
+    "exec_queue_timeout_s",
 }
 _AUTH_FIELDS = {"mode", "keys_file"}
 _DECISION_MODEL_FIELDS = {"model", "provider", "enabled"}
@@ -169,6 +171,16 @@ def load_config(
     expose_models = raw.get("expose_models", True)
     if not isinstance(expose_models, bool):
         raise ValidationError("expose_models must be a boolean")
+    exec_max_concurrent = raw.get("exec_max_concurrent", 3)
+    if (
+        not isinstance(exec_max_concurrent, int)
+        or isinstance(exec_max_concurrent, bool)
+        or exec_max_concurrent < 1
+    ):
+        raise ValidationError("exec_max_concurrent must be a positive integer")
+    exec_queue_timeout_s = _positive_number(
+        raw.get("exec_queue_timeout_s", 30.0), "exec_queue_timeout_s"
+    )
     try:
         sheet = load_sheet(Path(sheet_path))
     except (OSError, CostError, ValueError) as exc:
@@ -198,4 +210,6 @@ def load_config(
         rotation_weighted=rotation_weighted,
         rotation_backoff_s=rotation_backoff_s,
         expose_models=expose_models,
+        exec_max_concurrent=exec_max_concurrent,
+        exec_queue_timeout_s=exec_queue_timeout_s,
     )

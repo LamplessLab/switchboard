@@ -51,6 +51,14 @@ def test_happy_load(tmp_path: Path) -> None:
     assert config.window_s == 3600.0
     assert config.env == AUTH_ENV
     assert config.decider_model == "perplexity/pplx-decider-v1.3:free"
+    assert config.exec_max_concurrent == 3
+    assert config.exec_queue_timeout_s == 30.0
+
+
+def test_exec_concurrency_config_loads(tmp_path: Path) -> None:
+    config = _load(tmp_path, {**VALID, "exec_max_concurrent": 1, "exec_queue_timeout_s": 4})
+    assert config.exec_max_concurrent == 1
+    assert config.exec_queue_timeout_s == 4.0
 
 
 def test_decider_model_can_be_configured(tmp_path: Path) -> None:

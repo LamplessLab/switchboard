@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -214,6 +215,9 @@ class ProxyConfig:
     env: Mapping[str, str] = field(default_factory=dict)
     timeout_s: float = 30.0
     timeout_budgets: Mapping[str, float] = field(default_factory=dict)
+    exec_max_concurrent: int = 3
+    exec_queue_timeout_s: float = 30.0
+    exec_semaphore: threading.BoundedSemaphore = field(init=False, repr=False, compare=False)
     breaker_failure_threshold: int = 3
     breaker_cooldown_s: float = 30.0
     breaker_states: dict[str, BreakerState] = field(default_factory=dict, repr=False)
@@ -268,6 +272,7 @@ class ProxyConfig:
     expose_models: bool = True
 
     def __post_init__(self) -> None:
+        self.exec_semaphore = threading.BoundedSemaphore(self.exec_max_concurrent)
         if self.rng is None:
             self.rng = _DeterministicRng()
         if not self.timeout_budgets:
@@ -1838,7 +1843,8 @@ class _Handler(BaseHTTPRequestHandler):
             attempt_started = time.perf_counter()
             try:
                 status, upstream = call_upstream(
-                    provider, forward, float(timeout), self.transport, self.config.env
+                    provider, forward, float(timeout), self.transport, self.config.env,
+                    self.config.exec_semaphore, self.config.exec_queue_timeout_s,
                 )
             except Exception as exc:
                 self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
