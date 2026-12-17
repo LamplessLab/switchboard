@@ -152,11 +152,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--timeout", type=float, default=PING_TIMEOUT_S)
     parser.add_argument(
-        "--concurrency", type=int, default=2,
+        "--concurrency",
+        type=int,
+        default=2,
         help="maximum simultaneous model probes (1 is serial)",
     )
     parser.add_argument(
-        "--json", type=Path, default=None, metavar="PATH",
+        "--json",
+        type=Path,
+        default=None,
+        metavar="PATH",
         help="write per-model results as JSON",
     )
     parser.add_argument("--key-env", default="SWITCHBOARD_API_KEY")
@@ -179,8 +184,13 @@ def main(argv: list[str] | None = None) -> int:
 
     def report(index: int, ref: ModelRef, outcome: tuple[bool, float, str]) -> None:
         ok, latency, detail = outcome
-        result = {"model": ref.model, "provider": ref.provider, "ok": ok,
-                  "latency_s": latency, "detail": detail}
+        result = {
+            "model": ref.model,
+            "provider": ref.provider,
+            "ok": ok,
+            "latency_s": latency,
+            "detail": detail,
+        }
         results[index] = result
         mark = "ok " if ok else "ERR"
         line = f"  {mark} {ref.provider}/{ref.model} — {latency:.1f}s"
@@ -208,9 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                     report(index, ref, future.result())
                     if next_index < len(pool):
                         next_ref = pool[next_index]
-                        future = executor.submit(
-                            ping, args.base_url, key, next_ref, args.timeout
-                        )
+                        future = executor.submit(ping, args.base_url, key, next_ref, args.timeout)
                         futures[future] = (next_index, next_ref)
                         next_index += 1
                     break

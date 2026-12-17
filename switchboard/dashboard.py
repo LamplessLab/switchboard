@@ -773,6 +773,7 @@ def _finite_number(value: object) -> float | None:
 
 def _latency_percentiles(records: Sequence[RequestRecord]) -> dict[str, float | int]:
     values = sorted(record.latency_ms for record in records)
+
     def at(fraction: float) -> float:
         if not values:
             return 0.0
@@ -780,7 +781,8 @@ def _latency_percentiles(records: Sequence[RequestRecord]) -> dict[str, float | 
         lo = int(pos)
         hi = min(lo + 1, len(values) - 1)
         return float(values[lo] + (values[hi] - values[lo]) * (pos - lo))
-    return {"p50": at(.5), "p95": at(.95), "p99": at(.99), "n": len(values)}
+
+    return {"p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "n": len(values)}
 
 
 def parse_request_record(raw: object) -> RequestRecord | None:
@@ -1028,7 +1030,9 @@ def build_dashboard_data(
     for provider, model in pool:
         name = model.name
         group = [record for record in record_list if record.model == name]
-        recent_model = sorted(group, key=lambda record: record.ts, reverse=True)[:MODEL_HEALTH_WINDOW]
+        recent_model = sorted(group, key=lambda record: record.ts, reverse=True)[
+            :MODEL_HEALTH_WINDOW
+        ]
         requests = len(group)
         group_tokens_in = sum(record.tokens_in for record in group)
         group_tokens_out = sum(record.tokens_out for record in group)
@@ -1063,7 +1067,16 @@ def build_dashboard_data(
                 "avg_latency_ms": avg_latency_ms,
                 "success_rate": success_rate,
                 "tokens": group_tokens_in + group_tokens_out,
-                "health": ("unknown" if not recent_model else "healthy" if all(r.outcome == "ok" for r in recent_model if r.outcome != "client_disconnect") and any(r.outcome != "client_disconnect" for r in recent_model) else "degraded"),
+                "health": (
+                    "unknown"
+                    if not recent_model
+                    else "healthy"
+                    if all(
+                        r.outcome == "ok" for r in recent_model if r.outcome != "client_disconnect"
+                    )
+                    and any(r.outcome != "client_disconnect" for r in recent_model)
+                    else "degraded"
+                ),
                 "latency_ms": _latency_percentiles(recent_model),
             }
         )

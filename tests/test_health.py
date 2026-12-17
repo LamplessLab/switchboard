@@ -38,7 +38,7 @@ def test_health_reports_configured_pool_and_caps() -> None:
                     "requests": 0,
                     "success_rate": 0.0,
                     "health": "unknown",
-                        "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
+                    "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
                 },
                 {
                     "model": "pricey-model",
@@ -46,7 +46,7 @@ def test_health_reports_configured_pool_and_caps() -> None:
                     "requests": 0,
                     "success_rate": 0.0,
                     "health": "unknown",
-                        "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
+                    "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
                 },
             ],
         }

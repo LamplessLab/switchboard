@@ -117,9 +117,9 @@ def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) 
     monkeypatch.setattr(probe_models, "ping", fake_ping)
     monkeypatch.setattr(probe_models, "breaker_states", lambda *_args: {})
     monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
-    code = probe_models.main([
-        "--config", str(config), "--concurrency", "3", "--json", str(report_path)
-    ])
+    code = probe_models.main(
+        ["--config", str(config), "--concurrency", "3", "--json", str(report_path)]
+    )
 
     assert peak <= 3
     assert code == 1
@@ -127,8 +127,11 @@ def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert len(report) == 8
     assert report[3] == {
-        "model": "m3", "provider": "p", "ok": False,
-        "latency_s": 0.25, "detail": "failed",
+        "model": "m3",
+        "provider": "p",
+        "ok": False,
+        "latency_s": 0.25,
+        "detail": "failed",
     }
 
 
