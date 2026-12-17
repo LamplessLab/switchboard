@@ -182,6 +182,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync.add_argument("--config", default="switchboard.yaml")
     sync.add_argument("--provider", action="append", help="only this provider (repeatable)")
+    sync.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="ignore matching listed model ids (repeatable)",
+    )
     sync.add_argument("--write", action="store_true", help="apply the plan (default: dry run)")
     sync.add_argument(
         "--disable-missing",
@@ -535,12 +542,18 @@ def _cmd_sync_free(args: argparse.Namespace) -> int:
         providers = [provider for provider in providers if provider.name in wanted]
 
     listings, errors = _collect_listings(providers, args.timeout, include_all=args.all)
-    plans = plan_sync(providers, listings)
+    patterns = doc.get("sync_ignore_models") or []
+    if not isinstance(patterns, list) or any(
+        not isinstance(pattern, str) or not pattern.strip() for pattern in patterns
+    ):
+        raise ValidationError("sync_ignore_models must be a list of non-empty strings")
+    plans = plan_sync(providers, listings, [*patterns, *(args.ignore or [])])
     counts = {"added": 0, "disabled": 0}
     if args.write and plans:
         counts = apply_free_models(config, plans, disable_missing=args.disable_missing)
     add_total = sum(len(plan.add) for plan in plans)
     missing_total = sum(len(plan.missing) for plan in plans)
+    ignored_total = sum(len(plan.ignored) for plan in plans)
 
     if not args.human:
         _print(
@@ -554,11 +567,17 @@ def _cmd_sync_free(args: argparse.Namespace) -> int:
                         "add": list(plan.add),
                         "missing": list(plan.missing),
                         "disabled": list(plan.disabled),
+                        "ignored": list(plan.ignored),
                     }
                     for plan in plans
                 ],
                 "errors": errors,
-                "summary": {"add": add_total, "missing": missing_total, **counts},
+                "summary": {
+                    "add": add_total,
+                    "missing": missing_total,
+                    "ignored": ignored_total,
+                    **counts,
+                },
             }
         )
         return 0
@@ -571,11 +590,13 @@ def _cmd_sync_free(args: argparse.Namespace) -> int:
             print(f"  - {name} (missing)")
         for name in plan.disabled:
             print(f"  ~ {name} (missing, already disabled)")
+        for name in plan.ignored:
+            print(f"  ! {name} (ignored)")
     for name, reason in errors.items():
         print(f"[{name}] error: {reason}", file=sys.stderr)
     if not plans and not errors:
         print("no provider lists models (add models_command to an exec provider)")
-    print(f"{add_total} to add, {missing_total} missing")
+    print(f"{add_total} to add, {missing_total} missing, {ignored_total} ignored")
     if args.write:
         print(f"written: {counts['added']} added, {counts['disabled']} disabled -> {config}")
     else:
