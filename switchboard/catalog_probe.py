@@ -56,7 +56,13 @@ def quarantine_plan(
             continue
         kind = result.get("error_class")
         reason = result.get("reason")
-        if kind == "upstream_4xx":
+        reason_text = reason.lower() if isinstance(reason, str) else ""
+        quota_error = (
+            "free usage limit reached" in reason_text or "free-models-per-day" in reason_text
+        )
+        status_code = result.get("status_code")
+        permanent_status = status_code is None or status_code in (400, 404, 422)
+        if kind == "upstream_4xx" and permanent_status and not quota_error:
             label = "upstream client error"
         else:
             # Rate limits, server errors, and transport failures are transient.
@@ -113,7 +119,12 @@ def probe_models(
                 reason = raw_reason[:500]
                 if key:
                     reason = reason.replace(key, "[REDACTED]")
-                result = {"status": "error", "reason": reason, "error_class": error_class}
+                result = {
+                    "status": "error",
+                    "reason": reason,
+                    "error_class": error_class,
+                    "status_code": status,
+                }
         except (TimeoutError, OSError, urllib.error.URLError) as exc:
             error_class = "transport"
             reason = str(exc)[:500]
