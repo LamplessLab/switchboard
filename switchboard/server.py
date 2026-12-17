@@ -507,7 +507,9 @@ def _rotation_pick(
     return candidates[0], cursor + 1
 
 
-def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candidate:
+def _select_candidate(
+    config: ProxyConfig, payload: Mapping[str, Any], *, update_breakers: bool = True
+) -> Candidate:
     class_name = _infer_class(payload)
     requested = _resolve_model_name(payload)
     now = config.now()
@@ -632,7 +634,7 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         failure_threshold=config.breaker_failure_threshold,
         cooldown_s=config.breaker_cooldown_s,
     )
-    if state.mode == "half-open":
+    if update_breakers and state.mode == "half-open":
         # Record the cooldown→probe transition so /health reports it and the
         # breaker history survives; the probe itself must run in THIS request,
         # so the state stays selectable (probe_in_flight must not exclude the
@@ -644,7 +646,7 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
         failure_threshold=config.breaker_failure_threshold,
         cooldown_s=config.breaker_cooldown_s,
     )
-    if model_state.mode == "half-open":
+    if update_breakers and model_state.mode == "half-open":
         # Same no-probe-flag rule as the provider breaker above: the probe runs
         # in THIS request, so the state stays selectable.
         config.breaker_states[_model_breaker_key(chosen)] = model_state
@@ -1725,7 +1727,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            candidate = _select_candidate(self.config, payload)
+            no_breaker = self.headers.get("X-Switchboard-No-Breaker", "").strip() == "1"
+            candidate = _select_candidate(self.config, payload, update_breakers=not no_breaker)
         except RoutingError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "routing_error"))
             self._log_request(klass=klass, outcome="error")
@@ -1890,21 +1893,22 @@ class _Handler(BaseHTTPRequestHandler):
                         },
                         now=self.config.now(),
                     )
-                self.config.breaker_states[chosen_provider] = breaker_transition(
-                    self.config.breaker_states.get(chosen_provider, BreakerState()),
-                    now=self.config.now(),
-                    success=False,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
-                model_key = _model_breaker_key(candidate)
-                self.config.breaker_states[model_key] = breaker_transition(
-                    self.config.breaker_states.get(model_key, BreakerState()),
-                    now=self.config.now(),
-                    success=False,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
+                if not no_breaker:
+                    self.config.breaker_states[chosen_provider] = breaker_transition(
+                        self.config.breaker_states.get(chosen_provider, BreakerState()),
+                        now=self.config.now(),
+                        success=False,
+                        failure_threshold=self.config.breaker_failure_threshold,
+                        cooldown_s=self.config.breaker_cooldown_s,
+                    )
+                    model_key = _model_breaker_key(candidate)
+                    self.config.breaker_states[model_key] = breaker_transition(
+                        self.config.breaker_states.get(model_key, BreakerState()),
+                        now=self.config.now(),
+                        success=False,
+                        failure_threshold=self.config.breaker_failure_threshold,
+                        cooldown_s=self.config.breaker_cooldown_s,
+                    )
                 last_status = HTTPStatus.BAD_GATEWAY
                 last_upstream = _json_error(
                     f"upstream request failed: {type(exc).__name__}", "upstream_error"
@@ -1954,8 +1958,13 @@ class _Handler(BaseHTTPRequestHandler):
             model_key = _model_breaker_key(candidate)
             # A successful HTTP status is not a successful streaming request
             # until the response body has been consumed without error.
-            if not exec_saturated and (
-                failover_worthy or not (status < 400 and isinstance(upstream, (_SSEStream, bytes)))
+            if (
+                not no_breaker
+                and not exec_saturated
+                and (
+                    failover_worthy
+                    or not (status < 400 and isinstance(upstream, (_SSEStream, bytes)))
+                )
             ):
                 self.config.breaker_states[chosen_provider] = breaker_transition(
                     self.config.breaker_states.get(chosen_provider, BreakerState()),
@@ -2042,20 +2051,21 @@ class _Handler(BaseHTTPRequestHandler):
                             "message": str(exc),
                             "response_body": bytes(upstream.received).decode("utf-8", "replace"),
                         }
-                        self.config.breaker_states[chosen_provider] = breaker_transition(
-                            self.config.breaker_states.get(chosen_provider, BreakerState()),
-                            now=self.config.now(),
-                            success=False,
-                            failure_threshold=self.config.breaker_failure_threshold,
-                            cooldown_s=self.config.breaker_cooldown_s,
-                        )
-                        self.config.breaker_states[model_key] = breaker_transition(
-                            self.config.breaker_states.get(model_key, BreakerState()),
-                            now=self.config.now(),
-                            success=False,
-                            failure_threshold=self.config.breaker_failure_threshold,
-                            cooldown_s=self.config.breaker_cooldown_s,
-                        )
+                        if not no_breaker:
+                            self.config.breaker_states[chosen_provider] = breaker_transition(
+                                self.config.breaker_states.get(chosen_provider, BreakerState()),
+                                now=self.config.now(),
+                                success=False,
+                                failure_threshold=self.config.breaker_failure_threshold,
+                                cooldown_s=self.config.breaker_cooldown_s,
+                            )
+                            self.config.breaker_states[model_key] = breaker_transition(
+                                self.config.breaker_states.get(model_key, BreakerState()),
+                                now=self.config.now(),
+                                success=False,
+                                failure_threshold=self.config.breaker_failure_threshold,
+                                cooldown_s=self.config.breaker_cooldown_s,
+                            )
                         self._log_request(
                             klass=klass,
                             outcome="error",
@@ -2073,20 +2083,21 @@ class _Handler(BaseHTTPRequestHandler):
                     raw_stream = upstream
                 if isinstance(upstream, bytes):
                     self._send_stream_bytes(upstream)
-                self.config.breaker_states[chosen_provider] = breaker_transition(
-                    self.config.breaker_states.get(chosen_provider, BreakerState()),
-                    now=self.config.now(),
-                    success=True,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
-                self.config.breaker_states[model_key] = breaker_transition(
-                    self.config.breaker_states.get(model_key, BreakerState()),
-                    now=self.config.now(),
-                    success=True,
-                    failure_threshold=self.config.breaker_failure_threshold,
-                    cooldown_s=self.config.breaker_cooldown_s,
-                )
+                if not no_breaker:
+                    self.config.breaker_states[chosen_provider] = breaker_transition(
+                        self.config.breaker_states.get(chosen_provider, BreakerState()),
+                        now=self.config.now(),
+                        success=True,
+                        failure_threshold=self.config.breaker_failure_threshold,
+                        cooldown_s=self.config.breaker_cooldown_s,
+                    )
+                    self.config.breaker_states[model_key] = breaker_transition(
+                        self.config.breaker_states.get(model_key, BreakerState()),
+                        now=self.config.now(),
+                        success=True,
+                        failure_threshold=self.config.breaker_failure_threshold,
+                        cooldown_s=self.config.breaker_cooldown_s,
+                    )
                 tok_in, tok_out = _extract_sse_usage(raw_stream, tokens_in, tokens_out)
                 stream_outcome = "ok" if status < 400 else "error"
                 self._log_request(

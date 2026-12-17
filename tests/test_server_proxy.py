@@ -134,10 +134,15 @@ def _start_server(**kwargs: Any):
 
 
 def _request(
-    method: str, url: str, body: dict[str, Any] | None = None
+    method: str,
+    url: str,
+    body: dict[str, Any] | None = None,
+    *,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     data = None if body is None else json.dumps(body).encode()
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {AUTH_TOKEN}"}
+    headers.update(extra_headers or {})
     req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
@@ -157,6 +162,57 @@ def test_models_lists_pool() -> None:
         assert ids == ["cheap-model", "pricey-model"]
         assert all(item["object"] == "model" for item in payload["data"])
         assert transport.calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("upstream_status", [400, 429, 502])
+def test_no_breaker_header_preserves_states_on_failures(upstream_status: int) -> None:
+    from switchboard.server import _model_breaker_key
+
+    transport = FakeTransport([(upstream_status, {"error": {"message": "probe failure"}})])
+    server, base = _start_server(transport=transport, providers=POOL[1:])
+    try:
+        candidate = Candidate("alpha", "premium", POOL[1].models[0])
+        initial = {
+            "alpha": BreakerState("closed", 2, 900.0),
+            _model_breaker_key(candidate): BreakerState("closed", 2, 900.0),
+        }
+        server.proxy_config.breaker_states.update(initial)
+        status, _ = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+            extra_headers={"X-Switchboard-No-Breaker": "1"},
+        )
+        assert status == upstream_status
+        assert server.proxy_config.breaker_states == initial
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_no_breaker_header_success_does_not_close_or_change_states() -> None:
+    from switchboard.server import _model_breaker_key
+
+    transport = FakeTransport([(200, {"id": "ok", "choices": [], "usage": {}})])
+    server, base = _start_server(transport=transport, providers=POOL[1:])
+    try:
+        candidate = Candidate("alpha", "premium", POOL[1].models[0])
+        initial = {
+            "alpha": BreakerState("closed", 2, 900.0),
+            _model_breaker_key(candidate): BreakerState("closed", 2, 900.0),
+        }
+        server.proxy_config.breaker_states.update(initial)
+        status, _ = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]},
+            extra_headers={"X-Switchboard-No-Breaker": "1"},
+        )
+        assert status == 200
+        assert server.proxy_config.breaker_states == initial
     finally:
         server.shutdown()
         server.server_close()

@@ -92,6 +92,7 @@ def ping(
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "User-Agent": USER_AGENT,
+            "X-Switchboard-No-Breaker": "1",
         },
         method="POST",
     )

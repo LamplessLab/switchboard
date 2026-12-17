@@ -64,10 +64,12 @@ def test_ping_retries_breaker_routing_503(monkeypatch) -> None:
     import scripts.probe_models as probe_models
 
     calls = 0
+    headers = []
 
-    def urlopen(_request, timeout):
+    def urlopen(request, timeout):
         nonlocal calls
         calls += 1
+        headers.append(request.get_header("X-switchboard-no-breaker"))
         if calls == 1:
             raise urllib.error.HTTPError(
                 "https://router/v1/chat/completions",
@@ -85,6 +87,7 @@ def test_ping_retries_breaker_routing_503(monkeypatch) -> None:
     assert ok
     assert detail == ""
     assert calls == 2
+    assert headers == ["1", "1"]
 
 
 def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) -> None:
