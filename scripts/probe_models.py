@@ -20,6 +20,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -150,9 +151,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--timeout", type=float, default=PING_TIMEOUT_S)
+    parser.add_argument(
+        "--concurrency", type=int, default=4,
+        help="maximum simultaneous model probes (1 is serial)",
+    )
+    parser.add_argument(
+        "--json", type=Path, default=None, metavar="PATH",
+        help="write per-model results as JSON",
+    )
     parser.add_argument("--key-env", default="SWITCHBOARD_API_KEY")
     parser.add_argument("--key-file", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.concurrency < 1:
+        parser.error("--concurrency must be at least 1")
 
     if args.key_file is not None:
         key = key_from_dotenv(args.key_file, args.key_env)
@@ -164,16 +175,56 @@ def main(argv: list[str] | None = None) -> int:
     pool = load_pool(args.config)
     print(f"probing {len(pool)} models via {args.base_url}")
 
-    failures = 0
-    for ref in pool:
-        ok, latency, detail = ping(args.base_url, key, ref, args.timeout)
+    results: list[dict[str, Any] | None] = [None] * len(pool)
+
+    def report(index: int, ref: ModelRef, outcome: tuple[bool, float, str]) -> None:
+        ok, latency, detail = outcome
+        result = {"model": ref.model, "provider": ref.provider, "ok": ok,
+                  "latency_s": latency, "detail": detail}
+        results[index] = result
         mark = "ok " if ok else "ERR"
         line = f"  {mark} {ref.provider}/{ref.model} — {latency:.1f}s"
         if not ok:
-            failures += 1
             line += f" — {detail}"
         print(line)
         sys.stdout.flush()
+
+    if args.concurrency == 1:
+        for index, ref in enumerate(pool):
+            report(index, ref, ping(args.base_url, key, ref, args.timeout))
+    else:
+        # Submit only a bounded window so no more than N requests/sockets are active.
+        with ThreadPoolExecutor(max_workers=args.concurrency) as executor:
+            futures = {}
+            next_index = 0
+            while next_index < min(args.concurrency, len(pool)):
+                ref = pool[next_index]
+                future = executor.submit(ping, args.base_url, key, ref, args.timeout)
+                futures[future] = (next_index, ref)
+                next_index += 1
+            while futures:
+                for future in as_completed(tuple(futures)):
+                    index, ref = futures.pop(future)
+                    report(index, ref, future.result())
+                    if next_index < len(pool):
+                        next_ref = pool[next_index]
+                        future = executor.submit(
+                            ping, args.base_url, key, next_ref, args.timeout
+                        )
+                        futures[future] = (next_index, next_ref)
+                        next_index += 1
+                    break
+
+    final_results = [result for result in results if result is not None]
+    failures = sum(not result["ok"] for result in final_results)
+    worst_latency = max((result["latency_s"] for result in final_results), default=0.0)
+    print(
+        f"summary: {len(final_results) - failures} ok, {failures} ERR; "
+        f"worst latency {worst_latency:.1f}s"
+    )
+
+    if args.json is not None:
+        args.json.write_text(json.dumps(final_results, indent=2) + "\n", encoding="utf-8")
 
     states = breaker_states(args.base_url, key, args.timeout)
     if states:
