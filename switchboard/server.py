@@ -1811,11 +1811,30 @@ class _Handler(BaseHTTPRequestHandler):
         est_tokens = _estimate_tokens(payload)
         retry_candidates = _filter_by_context(retry_candidates, est_tokens)
         retry_candidates.sort(key=lambda c: 0 if c.provider == chosen_provider else 1)
+        # Give each provider one slot before trying sibling models. A single
+        # exhausted account should not consume the whole failover budget.
+        first_by_provider: list[Candidate] = []
+        remaining: list[Candidate] = []
+        seen_providers: set[str] = set()
+        for candidate in retry_candidates:
+            if candidate.provider not in seen_providers:
+                first_by_provider.append(candidate)
+                seen_providers.add(candidate.provider)
+            else:
+                remaining.append(candidate)
+        retry_candidates = first_by_provider + remaining
         last_status: int = HTTPStatus.BAD_GATEWAY
         last_upstream: dict[str, Any] = {
             "error": {"message": "no upstream answered", "type": "upstream_error"}
         }
-        for candidate in retry_candidates[:5]:
+        skipped_providers: set[str] = set()
+        attempts = 0
+        for candidate in retry_candidates:
+            if attempts >= 5:
+                break
+            if candidate.provider in skipped_providers:
+                continue
+            attempts += 1
             chosen_provider = candidate.provider
             chosen_model = candidate.model.name
             # The forward body must carry the CHOSEN candidate's model —
@@ -1884,6 +1903,15 @@ class _Handler(BaseHTTPRequestHandler):
             error_message = (
                 str(error_value.get("message", "")).lower() if isinstance(error_value, dict) else ""
             )
+            error_details = json.dumps(upstream, default=str).lower()
+            account_quota_exhausted = status in (402, 429) and any(
+                marker in error_details
+                for marker in (
+                    "free-models-per-day",
+                    "prepaid_balance_exhausted",
+                    "free usage limit reached",
+                )
+            )
             model_not_found = status == 404 or (
                 status == 400
                 and (
@@ -1929,6 +1957,8 @@ class _Handler(BaseHTTPRequestHandler):
                 throttle_for = float(getattr(self.config, "rotation_backoff_s", 30.0))
                 self.config.throttled_until[chosen_provider] = self.config.now() + throttle_for
             if failover_worthy:
+                if account_quota_exhausted:
+                    skipped_providers.add(chosen_provider)
                 last_status = status
                 last_upstream = (
                     upstream
