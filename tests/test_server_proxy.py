@@ -453,6 +453,63 @@ def test_auto_breaker_recovers_after_cooldown() -> None:
         server.server_close()
 
 
+def test_exec_queue_saturation_does_not_trip_breakers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import switchboard.server as server_module
+
+    providers = [_provider("alpha", "premium", [("pricey-model", frozenset({"text"}))])]
+    monkeypatch.setattr(
+        server_module,
+        "call_upstream",
+        lambda *_args, **_kwargs: (
+            503,
+            {"error": {"message": "exec queue saturated", "type": "upstream_error"}},
+        ),
+    )
+    server, base = _start_server(
+        providers=providers,
+        transport=FakeTransport(),
+        breaker_failure_threshold=2,
+    )
+    try:
+        for _ in range(3):
+            status, payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert status == 503
+            assert payload["error"]["type"] == "routing_error"
+        assert server.proxy_config.breaker_states == {}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_upstream_503_still_trips_breaker() -> None:
+    providers = [_provider("alpha", "premium", [("pricey-model", frozenset({"text"}))])]
+    transport = FakeTransport(
+        [(503, {"error": {"message": "upstream unavailable", "type": "upstream_error"}})] * 2
+    )
+    server, base = _start_server(
+        providers=providers,
+        transport=transport,
+        breaker_failure_threshold=2,
+    )
+    try:
+        for _ in range(2):
+            status, _payload = _request(
+                "POST",
+                f"{base}/v1/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert status == 503
+        assert server.proxy_config.breaker_states["alpha"].mode == "open"
+        assert server.proxy_config.breaker_states["alpha/pricey-model"].mode == "open"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_cost_gate_rejects_before_upstream() -> None:
     transport = FakeTransport()
     server, base = _start_server(transport=transport, ceiling_usd=0.0)

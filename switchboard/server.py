@@ -1841,12 +1841,15 @@ class _Handler(BaseHTTPRequestHandler):
         }
         skipped_providers: set[str] = set()
         attempts = 0
+        saturation_only = False
+        attempted_candidates = 0
         for candidate in retry_candidates:
             if attempts >= 5:
                 break
             if candidate.provider in skipped_providers:
                 continue
             attempts += 1
+            attempted_candidates += 1
             chosen_provider = candidate.provider
             chosen_model = candidate.model.name
             # The forward body must carry the CHOSEN candidate's model —
@@ -1873,6 +1876,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self.config.exec_semaphore, self.config.exec_queue_timeout_s,
                 )
             except Exception as exc:
+                saturation_only = False
                 self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
                 if monitor is not None and canary_cfg.get("enabled") and chosen_provider == target:
                     monitor.add(
@@ -1925,6 +1929,14 @@ class _Handler(BaseHTTPRequestHandler):
                     "free usage limit reached",
                 )
             )
+            exec_saturated = (
+                status == HTTPStatus.SERVICE_UNAVAILABLE
+                and error_message == "exec queue saturated"
+            )
+            if exec_saturated:
+                saturation_only = attempted_candidates == 1 or saturation_only
+            else:
+                saturation_only = False
             model_not_found = status == 404 or (
                 status == 400
                 and (
@@ -1940,7 +1952,10 @@ class _Handler(BaseHTTPRequestHandler):
             model_key = _model_breaker_key(candidate)
             # A successful HTTP status is not a successful streaming request
             # until the response body has been consumed without error.
-            if failover_worthy or not (status < 400 and isinstance(upstream, (_SSEStream, bytes))):
+            if not exec_saturated and (
+                failover_worthy
+                or not (status < 400 and isinstance(upstream, (_SSEStream, bytes)))
+            ):
                 self.config.breaker_states[chosen_provider] = breaker_transition(
                     self.config.breaker_states.get(chosen_provider, BreakerState()),
                     now=self.config.now(),
@@ -2139,6 +2154,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         # Every candidate failed or was breaker-skipped.
+        if saturation_only and attempted_candidates:
+            last_upstream = _json_error("exec queue saturated", "routing_error")
         if "error" not in last_upstream:
             last_upstream = _json_error(str(last_upstream), "upstream_error")
         # Capture the upstream's own error body before wrapping so the route
@@ -2155,6 +2172,11 @@ class _Handler(BaseHTTPRequestHandler):
             provider_name=chosen_provider,
             status=last_status,
         )
+        if saturation_only and attempted_candidates:
+            # Local capacity, not upstream ill-health: tell the client it is a
+            # switchboard routing condition instead of wrapping it as an
+            # upstream failure.
+            last_upstream = _json_error("exec queue saturated", "routing_error")
         self._send_json(last_status, last_upstream)
         self._log_request(
             klass=klass,
