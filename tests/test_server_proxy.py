@@ -569,6 +569,66 @@ def test_failover_on_402_billing_exhausted() -> None:
         server.server_close()
 
 
+def test_account_quota_skips_provider_models_and_reaches_other_provider() -> None:
+    openrouter = Provider(
+        name="openrouter",
+        kind="remote",
+        base_url="https://openrouter.example/v1",
+        models=tuple(Model(f"or-{i}", frozenset({"text"}), rank=50 - i) for i in range(8)),
+        cost_tier="free",
+        key_env="OPENROUTER_KEY",
+    )
+    kilo = Provider(
+        name="kilo",
+        kind="remote",
+        base_url="https://kilo.example/v1",
+        models=(Model("kilo-model", frozenset({"text"}), rank=1),),
+        cost_tier="free",
+        key_env="KILO_KEY",
+    )
+    transport = FakeTransport(
+        [
+            (429, {"error": {"message": "free-models-per-day quota exceeded"}}),
+            (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}}),
+        ]
+    )
+    server, base = _start_server(providers=[openrouter, kilo], transport=transport)
+    try:
+        status, _payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert status == 200
+        assert len(transport.calls) == 2
+        assert "openrouter.example" in transport.calls[0].url
+        assert "kilo.example" in transport.calls[1].url
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_failover_order_tries_distinct_providers_first() -> None:
+    providers = [
+        _provider(name, "free", [(f"{name}-{i}", frozenset({"text"})) for i in range(2)])
+        for name in ("alpha", "bravo", "charlie")
+    ]
+    bad = (502, {"error": {"message": "bad gateway"}})
+    transport = FakeTransport([bad] * 5)
+    server, base = _start_server(providers=providers, transport=transport)
+    try:
+        _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        first_three = [call.url.split("/")[2] for call in transport.calls[:3]]
+        assert len(set(first_three)) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_model_not_found_breaker_keeps_healthy_sibling_available() -> None:
     provider = _provider(
         "nim",
