@@ -523,12 +523,10 @@ def _select_candidate(config: ProxyConfig, payload: Mapping[str, Any]) -> Candid
             failure_threshold=config.breaker_failure_threshold,
             cooldown_s=config.breaker_cooldown_s,
         )
-        if (
-            provider_state.mode != "open"
-            and not provider_state.probe_in_flight
-            and model_state.mode != "open"
-            and not model_state.probe_in_flight
-        ):
+        # Provider breakers are an aggregate signal for health reporting.
+        # Routing is isolated per model so one exhausted quota cannot hide a
+        # healthy sibling from the same provider.
+        if model_state.mode != "open" and not model_state.probe_in_flight:
             available.append(candidate)
     if requested is None:
         # Throttle (429 backoff) applies to implicit routing only; an
@@ -1799,7 +1797,7 @@ class _Handler(BaseHTTPRequestHandler):
         # is futile).
         retry_candidates: list[Candidate] = []
         for candidate in _candidates_for_class(self.config.providers, klass):
-            provider_state = breaker_transition(
+            breaker_transition(
                 self.config.breaker_states.get(candidate.provider, BreakerState()),
                 now=self.config.now(),
                 failure_threshold=self.config.breaker_failure_threshold,
@@ -1811,12 +1809,7 @@ class _Handler(BaseHTTPRequestHandler):
                 failure_threshold=self.config.breaker_failure_threshold,
                 cooldown_s=self.config.breaker_cooldown_s,
             )
-            if (
-                provider_state.mode != "open"
-                and not provider_state.probe_in_flight
-                and model_state.mode != "open"
-                and not model_state.probe_in_flight
-            ):
+            if model_state.mode != "open" and not model_state.probe_in_flight:
                 retry_candidates.append(candidate)
         # Context-window fit: don't send a 60k-token payload to a model
         # with a 16k window when a bigger-context sibling is available.

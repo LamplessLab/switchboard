@@ -825,6 +825,9 @@ def test_all_candidates_open_still_fails_closed() -> None:
     server.proxy_config.breaker_states["nim"] = BreakerState(
         "open", consecutive_failures=2, opened_at=server.proxy_config.now()
     )
+    server.proxy_config.breaker_states["nim/one"] = BreakerState(
+        "open", consecutive_failures=2, opened_at=server.proxy_config.now()
+    )
     try:
         status, payload = _request(
             "POST",
@@ -906,22 +909,26 @@ def test_provider_breaker_opens_after_all_models_fail() -> None:
     )
     try:
         statuses = []
-        for _ in range(2):
+        for _ in range(3):
             status, _ = _request(
                 "POST",
                 f"{base}/v1/chat/completions",
                 {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
             )
             statuses.append(status)
-        assert statuses == [400, 503]
+        # Each request fails over across both models inside the same request, so
+        # two requests open both model breakers and the third fails closed.
+        assert statuses == [400, 400, 503]
         assert server.proxy_config.breaker_states["nim"].mode == "open"
-        assert len(transport.calls) == 2
+        assert server.proxy_config.breaker_states["nim/model-a"].mode == "open"
+        assert server.proxy_config.breaker_states["nim/model-b"].mode == "open"
+        assert len(transport.calls) == 4
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_explicit_select_candidate_respects_model_and_provider_breakers(
+def test_explicit_select_candidate_respects_model_breaker_but_not_provider_aggregate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The explicit-model path of _select_candidate must report WHY a named
@@ -957,12 +964,41 @@ def test_explicit_select_candidate_respects_model_and_provider_breakers(
         _select_candidate(cfg, payload)
     assert "model breaker open" in str(excinfo.value)
 
-    # 3) provider breaker open (model closed) -> "provider breaker open"
+    # Provider state aggregates health and cannot exclude a healthy model.
     cfg = make_config()
     cfg.breaker_states["nim"] = BreakerState("open", consecutive_failures=1, opened_at=now)
-    with pytest.raises(LookupError) as excinfo:
-        _select_candidate(cfg, payload)
-    assert "provider 'nim' breaker open" in str(excinfo.value)
+    assert _select_candidate(cfg, payload).model.name == "model-a"
+
+
+def test_open_provider_breaker_does_not_exclude_healthy_sibling_and_recovers() -> None:
+    provider = _provider(
+        "nim", "free", [("model-a", frozenset({"text"})), ("model-b", frozenset({"text"}))]
+    )
+    server, base = _start_server(
+        providers=[provider],
+        sheet={},
+        transport=FakeTransport(
+            [(200, {"id": "ok", "choices": [{"index": 0, "message": {"content": "alive"}}]})]
+        ),
+    )
+    server.proxy_config.breaker_states["nim"] = BreakerState(
+        "open",
+        consecutive_failures=3,
+        opened_at=server.proxy_config.now() - server.proxy_config.breaker_cooldown_s - 1.0,
+    )
+    try:
+        status, payload = _request(
+            "POST",
+            f"{base}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert status == 200
+        assert payload["model"] == "model-a"
+        # After cooldown the healthy success closes the provider aggregate.
+        assert server.proxy_config.breaker_states["nim"].mode == "closed"
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_failover_forwards_chosen_model_name() -> None:
