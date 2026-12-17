@@ -185,6 +185,15 @@ switchboard sync-free --write --disable-missing   # add new free models, park go
 switchboard probe                      # ping every upstream (writes data/probe.json)
 ```
 
+For a hosted pool, `python scripts/probe_models.py` probes configured models
+with up to four simultaneous requests. Use `--concurrency 1` for serial
+behavior, or `--concurrency N` to set the in-flight limit. `--json PATH`
+writes each model's provider, result, latency, and detail as JSON. For example:
+
+```
+python scripts/probe_models.py --concurrency 4 --json /tmp/model-probe.json
+```
+
 
 Multi-tenancy changes the model slightly: spend ceilings and quality floors are
 per-user/per-deployment, not global. The routing math does not change.

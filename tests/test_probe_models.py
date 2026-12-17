@@ -85,3 +85,59 @@ def test_ping_retries_breaker_routing_503(monkeypatch) -> None:
     assert ok
     assert detail == ""
     assert calls == 2
+
+
+def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) -> None:
+    import json
+    import threading
+    import time
+
+    import scripts.probe_models as probe_models
+
+    config = tmp_path / "models.yaml"
+    config.write_text(
+        "providers:\n  - name: p\n    models:\n"
+        + "".join(f"      - name: m{i}\n" for i in range(8)),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    lock = threading.Lock()
+    active = peak = 0
+
+    def fake_ping(_base_url, _key, ref, _timeout):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.01)
+        with lock:
+            active -= 1
+        return ref.model != "m3", 0.25, "failed" if ref.model == "m3" else ""
+
+    monkeypatch.setattr(probe_models, "ping", fake_ping)
+    monkeypatch.setattr(probe_models, "breaker_states", lambda *_args: {})
+    monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
+    code = probe_models.main([
+        "--config", str(config), "--concurrency", "3", "--json", str(report_path)
+    ])
+
+    assert peak <= 3
+    assert code == 1
+    assert "summary: 7 ok, 1 ERR" in capsys.readouterr().out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert len(report) == 8
+    assert report[3] == {
+        "model": "m3", "provider": "p", "ok": False,
+        "latency_s": 0.25, "detail": "failed",
+    }
+
+
+def test_main_success_exit_code_with_serial_mode(tmp_path, monkeypatch) -> None:
+    import scripts.probe_models as probe_models
+
+    config = tmp_path / "models.yaml"
+    config.write_text("providers:\n  - name: p\n    models:\n      - name: m\n", encoding="utf-8")
+    monkeypatch.setattr(probe_models, "ping", lambda *_args: (True, 0.1, ""))
+    monkeypatch.setattr(probe_models, "breaker_states", lambda *_args: {})
+    monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
+    assert probe_models.main(["--config", str(config), "--concurrency", "1"]) == 0
