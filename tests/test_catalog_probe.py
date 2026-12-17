@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import plistlib
+import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts.catalog_probe_launchd import LABEL, render_plist
 from scripts.nightly_catalog_probe import run
@@ -95,6 +97,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
                     "model_key": "p/m",
                     "status": "error",
                     "error_class": "upstream_4xx",
+                    "status_code": 400,
                     "reason": "bad id",
                     "checked_at": 90,
                 }
@@ -134,6 +137,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
                     "model_key": "p/m",
                     "status": "error",
                     "error_class": "upstream_4xx",
+                    "status_code": 400,
                     "reason": "bad id",
                     "checked_at": 90,
                 },
@@ -218,3 +222,56 @@ def test_nightly_report_has_no_keys_or_internal_fields(
     payload = json.loads(written)
     assert set(payload[0]) == {"provider", "model", "status", "reason"}
     assert "do-not-write-this" not in written
+
+
+def test_nightly_apply_quarantine_disables_only_permanent_errors_and_backs_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.yaml"
+    original = (
+        "# retain this comment\nproviders:\n"
+        "  - name: alpha\n    kind: remote\n    base_url: https://alpha.test/v1\n"
+        "    cost_tier: free\n    models:\n"
+        "      - {name: permanent, rank: 7, capabilities: [text]}\n"
+        "      - {name: quota, rank: 8, capabilities: [text]}\n"
+        "      - {name: limited, rank: 9, capabilities: [text]}\n"
+        "      - {name: timeout, rank: 10, capabilities: [text]}\n"
+        "auth: {mode: 'none'}\n"
+    )
+    config.write_text(original, encoding="utf-8")
+    expected_doc = yaml.safe_load(original)
+    expected_doc["providers"][0]["models"][0]["enabled"] = False
+    output = tmp_path / "report.json"
+
+    def fake_probe(plan: list[dict[str, str]], **_kwargs: object) -> list[dict[str, object]]:
+        specs = {
+            "permanent": ("upstream_4xx", "invalid model", 400),
+            "quota": ("upstream_4xx", "Free usage limit reached", 400),
+            "limited": ("upstream_transient", "rate limited", 429),
+            "timeout": ("transport", "timed out", None),
+        }
+        return [
+            {
+                "provider": row["provider"],
+                "model": row["model"],
+                "model_key": row["model_key"],
+                "status": "error",
+                "reason": specs[row["model"]][1],
+                "error_class": specs[row["model"]][0],
+                "status_code": specs[row["model"]][2],
+                "checked_at": time.time(),
+            }
+            for row in plan
+        ]
+
+    monkeypatch.setattr("scripts.nightly_catalog_probe.probe_models", fake_probe)
+    assert run(config, output, 1.0, apply_quarantine_flag=True) == 1
+    assert config.with_suffix(".yaml.bak").read_text(encoding="utf-8") == original
+    updated = config.read_text(encoding="utf-8")
+    doc = yaml.safe_load(updated)
+    models = {model["name"]: model for model in doc["providers"][0]["models"]}
+    assert models["permanent"]["enabled"] is False
+    assert "enabled" not in models["quota"]
+    assert "enabled" not in models["limited"]
+    assert "enabled" not in models["timeout"]
+    assert doc == expected_doc

@@ -15,13 +15,19 @@ from typing import Any
 import yaml
 
 from switchboard.catalog_probe import build_probe_plan, probe_models, quarantine_plan
+from switchboard.configfile import apply_quarantine
 from switchboard.providers import parse_providers, substitute_env
 
 DEFAULT_CONFIG = Path.home() / ".hermes" / "config.yaml"
 DEFAULT_OUT = Path("data/catalog_probe.json")
 
 
-def run(config_path: Path, out_path: Path, timeout_s: float) -> int:
+def run(
+    config_path: Path,
+    out_path: Path,
+    timeout_s: float,
+    apply_quarantine_flag: bool = False,
+) -> int:
     raw: Any = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     resolved = substitute_env(raw, os.environ)
     if not isinstance(resolved, dict):
@@ -54,6 +60,9 @@ def run(config_path: Path, out_path: Path, timeout_s: float) -> int:
         print("Quarantine recommendations:")
         for model_key, reason in quarantine.items():
             print(f"  {model_key}: {reason}")
+        if apply_quarantine_flag:
+            changed = apply_quarantine(config_path, list(quarantine))
+            print(f"Disabled {len(changed)} model(s); backup: {config_path}.bak")
     else:
         print("No quarantine recommendations.")
     return 1 if failed else 0
@@ -64,8 +73,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument(
+        "--apply-quarantine",
+        action="store_true",
+        help="disable models with permanent catalog errors",
+    )
     args = parser.parse_args(argv)
-    return run(args.config, args.out, args.timeout)
+    return run(args.config, args.out, args.timeout, args.apply_quarantine)
 
 
 if __name__ == "__main__":

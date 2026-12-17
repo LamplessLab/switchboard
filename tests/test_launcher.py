@@ -149,7 +149,7 @@ def _fail_probe(key: str) -> list[dict[str, object]]:
             "model_key": key,
             "status": "error",
             "error_class": "upstream_4xx",
-            "reason": "free-models-per-day",
+            "reason": "invalid model",
             "checked_at": time.time(),
         }
     ]

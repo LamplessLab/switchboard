@@ -15,6 +15,9 @@ substituted by this module. Secrets stay out of this file's handling because
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +137,40 @@ def set_model_enabled(path: Path | str, provider: str, model: str, enabled: bool
     m["enabled"] = enabled
     _validate_providers(doc)
     write_doc(path, doc)
+
+
+def apply_quarantine(path: Path | str, model_keys: list[str]) -> list[str]:
+    """Disable listed ``provider/model`` pairs, with a backup and atomic write."""
+    target = Path(path)
+    doc = read_doc(target)
+    changed: list[str] = []
+    for key in model_keys:
+        provider, separator, model = key.partition("/")
+        if not separator or not provider or not model:
+            continue
+        found = _find_model(doc, provider, model)
+        if found is not None:
+            _, entry = found
+            if entry.get("enabled", True) is not False:
+                entry["enabled"] = False
+                changed.append(key)
+    if not changed:
+        return changed
+    _validate_providers(doc)
+    payload = yaml.safe_dump(doc, sort_keys=False, default_flow_style=False, allow_unicode=True)
+    backup = target.with_suffix(target.suffix + ".bak")
+    shutil.copy2(target, backup)
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return changed
 
 
 def set_model_context_window(
