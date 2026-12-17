@@ -102,6 +102,7 @@ do not have its key.
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
 | `exec_max_concurrent` | integer | no | Maximum concurrent `exec` provider subprocesses across the hub; further requests queue. Must be >= 1. Defaults to `3`. |
 | `exec_queue_timeout_s` | number | no | Seconds a request may wait for an exec slot before the hub answers `503 exec queue saturated`. Defaults to `30`. |
+| `sync_ignore_models` | list of strings | no | Model ID globs excluded from `sync-free` additions (for example `openrouter/scaledown/toolcall*:free`). |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
 
@@ -273,6 +274,7 @@ what it currently lists, keeps the free ids, and diffs them against the pool:
 switchboard sync-free --config switchboard.yaml            # dry run (default)
 switchboard sync-free --config switchboard.yaml --write    # apply
 switchboard sync-free --config switchboard.yaml --write --disable-missing
+switchboard sync-free --ignore '*/toolcall*:free'           # ignore matching listed ids
 switchboard sync-free --config switchboard.yaml --all      # wholly-free upstream, e.g. Ollama
 switchboard sync-free --provider kilo --human              # one provider, readable
 ```
@@ -295,6 +297,9 @@ Run it from cron if you want the pool maintained automatically:
 ```
 17 * * * * cd /path/to/switchboard && .venv/bin/switchboard sync-free --write --disable-missing
 ```
+
+Use `sync_ignore_models` in the top-level config for persistent exclusions;
+repeat `--ignore PATTERN` to add command-line exclusions for one run.
 
 A running server picks up the rewritten file on its next request (it stats the
 config and reloads the pool), so new free models start routing and show up in
@@ -498,6 +503,7 @@ rotation
 expose_models
 exec_max_concurrent
 exec_queue_timeout_s
+sync_ignore_models
 timeouts
 circuit_breaker
 decision_model

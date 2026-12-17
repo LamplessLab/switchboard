@@ -19,6 +19,7 @@ never corrupt the config.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import urllib.request
@@ -111,10 +112,13 @@ class ProviderPlan:
     add: tuple[str, ...]
     missing: tuple[str, ...]
     disabled: tuple[str, ...]
+    ignored: tuple[str, ...] = ()
 
 
 def plan_sync(
-    providers: Sequence[Provider], listings: Mapping[str, Sequence[str]]
+    providers: Sequence[Provider],
+    listings: Mapping[str, Sequence[str]],
+    ignore_patterns: Sequence[str] = (),
 ) -> list[ProviderPlan]:
     """Diff each provider's listed models against its configured ones.
 
@@ -128,11 +132,20 @@ def plan_sync(
         if provider.name not in listings:
             continue
         listed = set(listings[provider.name])
+        ignored = {
+            name
+            for name in listed
+            if any(fnmatch.fnmatchcase(name, pattern) for pattern in ignore_patterns)
+        }
         configured = {model.name: model for model in provider.models}
         plans.append(
             ProviderPlan(
                 provider=provider.name,
-                add=tuple(sorted(name for name in listed if name not in configured)),
+                add=tuple(
+                    sorted(
+                        name for name in listed if name not in configured and name not in ignored
+                    )
+                ),
                 missing=tuple(
                     sorted(
                         name
@@ -147,6 +160,7 @@ def plan_sync(
                         if name not in listed and not model.enabled
                     )
                 ),
+                ignored=tuple(sorted(ignored)),
             )
         )
     return plans

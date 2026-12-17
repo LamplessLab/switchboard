@@ -145,6 +145,17 @@ def test_plan_sync_diffs_listed_against_configured() -> None:
     assert plan.disabled == ("parked-free",)
 
 
+def test_plan_sync_ignores_matching_listings_but_adds_others() -> None:
+    providers = parse_providers(_doc({"name": "existing", "capabilities": ["text", "default"]}))
+    plans = plan_sync(
+        providers,
+        {"cli": ["openrouter/scaledown/toolcall:free", "okay:free"]},
+        ["*/scaledown/toolcall*:free"],
+    )
+    assert plans[0].add == ("okay:free",)
+    assert plans[0].ignored == ("openrouter/scaledown/toolcall:free",)
+
+
 def test_apply_sync_adds_free_models_and_optionally_disables() -> None:
     doc = _doc(
         {"name": "keep-free", "capabilities": ["text", "default"]},
@@ -206,6 +217,29 @@ def test_sync_free_dry_run_reports_without_writing(tmp_path: Path, capsys) -> No
     assert out["providers"][0]["missing"] == ["gone-free"]
     assert out["summary"]["add"] == 1
     assert cfg.read_text() == before
+
+
+def test_sync_free_cli_ignore_merges_with_config(tmp_path: Path, capsys) -> None:
+    cfg = _write_cli_config(tmp_path, models=["alpha-free"])
+    doc = yaml.safe_load(cfg.read_text())
+    doc["sync_ignore_models"] = ["alpha-free"]
+    cfg.write_text(yaml.safe_dump(doc))
+    assert main(["sync-free", "--config", str(cfg), "--ignore", "beta-*"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["providers"][0]["add"] == []
+    assert out["providers"][0]["ignored"] == ["alpha-free", "beta-free"]
+
+
+def test_sync_ignore_config_round_trips_yaml(tmp_path: Path) -> None:
+    from switchboard.configfile import read_doc, write_doc
+
+    cfg = _write_cli_config(tmp_path, models=["alpha-free"])
+    doc = yaml.safe_load(cfg.read_text())
+    doc["sync_ignore_models"] = ["*/toolcall*:free"]
+    cfg.write_text(yaml.safe_dump(doc))
+    loaded = read_doc(cfg)
+    write_doc(cfg, loaded)
+    assert read_doc(cfg)["sync_ignore_models"] == ["*/toolcall*:free"]
 
 
 def test_sync_free_write_applies_plan(tmp_path: Path, capsys) -> None:

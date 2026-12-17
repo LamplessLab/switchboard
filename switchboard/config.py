@@ -29,6 +29,7 @@ _TOP_LEVEL_FIELDS = {
     "expose_models",
     "exec_max_concurrent",
     "exec_queue_timeout_s",
+    "sync_ignore_models",
 }
 _AUTH_FIELDS = {"mode", "keys_file"}
 _DECISION_MODEL_FIELDS = {"model", "provider", "enabled"}
@@ -100,6 +101,11 @@ def load_config(
     unknown = sorted(set(raw) - _TOP_LEVEL_FIELDS)
     if unknown:
         raise ValidationError(f"unknown top-level field(s) {unknown}")
+    ignore_models = raw.get("sync_ignore_models", [])
+    if not isinstance(ignore_models, list) or any(
+        not isinstance(pattern, str) or not pattern.strip() for pattern in ignore_models
+    ):
+        raise ValidationError("sync_ignore_models must be a list of non-empty strings")
 
     providers = parse_providers({"providers": raw.get("providers")})
     if not providers:
