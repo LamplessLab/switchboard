@@ -220,6 +220,9 @@ class RequestLogger:
         stream: bool = False,
         upstream_status: int | None = None,
         error_body: object = None,
+        denied_reason: str | None = None,
+        request_path: str | None = None,
+        client_ip: str | None = None,
     ) -> None:
         """Write one record for ``request_id``.
 
@@ -295,6 +298,10 @@ class RequestLogger:
             record["upstream_status"] = status_value
         if snippet_value is not None:
             record["error_body"] = snippet_value
+        if outcome == "denied":
+            record["reason"] = _require_text(denied_reason, "denied_reason")
+            record["path"] = _require_text(request_path, "request_path")
+            record["client_ip"] = _require_text(client_ip, "client_ip")
         for key, value in record.items():
             found = _credential_field(key, value)
             if found is not None:

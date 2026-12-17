@@ -325,6 +325,9 @@ def test_logger_works_regardless_of_auth_failure(monkeypatch: pytest.MonkeyPatch
         record = records[0]
         assert record["request_id"] == rid
         assert record["outcome"] == "denied"
+        assert record["reason"] == "invalid_api_key"
+        assert record["path"] == "/v1/chat/completions"
+        assert record["client_ip"] in {"127.0.0.1", "::1"}
         assert record["chosen_provider"] is None
         assert record["chosen_model"] is None
         assert record["spend_usd"] == 0.0

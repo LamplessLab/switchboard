@@ -983,6 +983,7 @@ class _Handler(BaseHTTPRequestHandler):
         stream: bool = False,
         upstream_status: int | None = None,
         error_body: object = None,
+        denied_reason: str | None = None,
     ) -> None:
         if self._request_id is None:
             return
@@ -998,7 +999,13 @@ class _Handler(BaseHTTPRequestHandler):
             stream=stream,
             upstream_status=upstream_status,
             error_body=error_body,
+            denied_reason=denied_reason,
+            request_path=self.path.split("?", 1)[0] if outcome == "denied" else None,
+            client_ip=str(self.client_address[0]) if outcome == "denied" else None,
         )
+
+    def _log_denied(self, reason: str = "invalid_api_key") -> None:
+        self._log_request(klass="text", outcome="denied", denied_reason=reason)
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -1326,10 +1333,10 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 authorized = self._authorized(presented)
             if not authorized:
-                self._log_request(klass="text", outcome="denied")
+                self._log_denied()
                 return
         elif not self._authorized(presented):
-            self._log_request(klass="text", outcome="denied")
+            self._log_denied()
             return
         if self.path.rstrip("/") == "/v1/models":
             if not self.config.expose_models:
@@ -1612,7 +1619,7 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             authorized = self._authorized(presented)
         if not authorized:
-            self._log_request(klass="text", outcome="denied")
+            self._log_denied()
             self._send_json(
                 HTTPStatus.UNAUTHORIZED,
                 _json_error(
@@ -1627,7 +1634,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         self._begin_request()
         if not self._authorized():
-            self._log_request(klass="text", outcome="denied")
+            self._log_denied()
             return
         path = self.path.split("?", 1)[0]
         m = re.match(r"^/api/providers/([^/]+)/models/([^/]+)$", path)
@@ -1670,7 +1677,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._handle_dashboard_write()
             return
         if not self._authorized():
-            self._log_request(klass="text", outcome="denied")
+            self._log_denied()
             return
         if self.path.split("?", 1)[0].rstrip("/") == "/v1/messages":
             self._handle_messages()
