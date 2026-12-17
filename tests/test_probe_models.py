@@ -90,6 +90,32 @@ def test_ping_retries_breaker_routing_503(monkeypatch) -> None:
     assert headers == ["1", "1"]
 
 
+@pytest.mark.parametrize(
+    ("response_body", "expected_ok", "expected_detail"),
+    [
+        (b'{"model":"m"}', True, ""),
+        (b'{"model":"served-model"}', False, "substituted:served-model"),
+        (b'{"choices":[]}', True, ""),
+    ],
+)
+def test_ping_detects_failover_substitution(
+    monkeypatch, response_body: bytes, expected_ok: bool, expected_detail: str
+) -> None:
+    import contextlib
+
+    import scripts.probe_models as probe_models
+
+    response = type("Response", (), {"read": lambda self: response_body})()
+    monkeypatch.setattr(
+        probe_models.urllib.request,
+        "urlopen",
+        lambda _request, timeout: contextlib.nullcontext(response),
+    )
+    ok, _latency, detail = ping("https://router", "key", ModelRef("p", "m"))
+    assert ok is expected_ok
+    assert detail == expected_detail
+
+
 def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) -> None:
     import json
     import threading
@@ -133,6 +159,7 @@ def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) 
         "model": "m3",
         "provider": "p",
         "ok": False,
+        "status": "error",
         "latency_s": 0.25,
         "detail": "failed",
     }
