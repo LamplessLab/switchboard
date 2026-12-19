@@ -68,6 +68,7 @@ def classify_exec_failure(status: int, payload: object) -> str:
         marker in text
         for marker in (
             "auth login",
+            "sign in to use this model",
             "sign up to keep going",
             "unauthorized",
             "invalid api key",
