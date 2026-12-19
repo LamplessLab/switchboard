@@ -357,7 +357,7 @@ def test_cli_source_cny_confirmed_with_fx(
     )
     fx_path = tmp_path / "fx.yaml"
     fx_path.write_text(
-        "usd_per_cny: 0.1449\nas_of: '2026-12-04'\nsource: https://example.test/fx\n"
+        f"usd_per_cny: 0.1449\nas_of: '{date.today().isoformat()}'\nsource: https://example.test/fx\n"
     )
 
     def fake(_url: str) -> str | None:
