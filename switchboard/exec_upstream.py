@@ -40,11 +40,31 @@ from .providers import KIND_EXEC, Provider
 _ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
 
+# Reasoning / "thinking" traces that agent CLIs (cline, opencode, kilo, ...)
+# emit on stdout alongside the real answer. They are internal monologue, not
+# assistant output, so they are stripped before the text reaches a client.
+# Matches <tag>...</thinking> pairs (case-insensitive, multiline) and
+# self-closing <tag /> forms for the common reasoning-tag names.
+_THINKING_PAIR = re.compile(
+    r"<\s*(thinking|reasoning|thought|thoughts|analysis)\b[^>]*>\s*"
+    r"(.*?)"
+    r"<\s*/\s*\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_THINKING_SELF_CLOSE = re.compile(
+    r"<\s*(thinking|reasoning|thought|thoughts|analysis)\b[^>]*\s*/\s*>",
+    re.IGNORECASE,
+)
+
 _ERROR_TAIL = 400
 
 
 def _clean(text: str) -> str:
-    """Strip ANSI escapes and surrounding whitespace from CLI output."""
+    """Strip ANSI escapes, reasoning/thinking traces, and surrounding whitespace
+    from CLI output. Thinking blocks are internal model monologue, not output.
+    """
+    text = _THINKING_PAIR.sub("", text)
+    text = _THINKING_SELF_CLOSE.sub("", text)
     return _ANSI_OSC.sub("", _ANSI_CSI.sub("", text)).strip()
 
 
