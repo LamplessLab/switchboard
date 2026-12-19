@@ -36,6 +36,9 @@ DEFAULT_CONFIG = Path(
 DEFAULT_BASE_URL = os.environ.get("SWITCHBOARD_BASE_URL", "http://127.0.0.1:8000")
 USER_AGENT = "switchboard-probe/1.0"
 PING_TIMEOUT_S = 45.0
+RETRY_TIMEOUT_S = 60.0
+# A run is considered unhealthy when hard failures exceed 10% of the pool.
+HARD_ERROR_THRESHOLD = 0.10
 PING_BODY: dict[str, Any] = {
     "model": "",
     "messages": [{"role": "user", "content": "ping"}],
@@ -97,9 +100,13 @@ def ping(
         method="POST",
     )
     started = time.perf_counter()
-    for attempt in range(2):
+    timeout_retried = False
+    breaker_retried = False
+    while True:
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urllib.request.urlopen(
+                request, timeout=RETRY_TIMEOUT_S if timeout_retried else timeout
+            ) as response:
                 raw = response.read()
             try:
                 payload = json.loads(raw)
@@ -124,13 +131,36 @@ def ping(
                 and isinstance(payload.get("error"), dict)
                 and payload["error"].get("type") == "routing_error"
             )
-            if attempt == 0 and breaker_503:
+            if not breaker_retried and breaker_503:
+                breaker_retried = True
                 continue
             return False, time.perf_counter() - started, f"HTTP {exc.code}: {detail}"
+        except TimeoutError as exc:
+            if not timeout_retried:
+                timeout_retried = True
+                continue
+            return False, time.perf_counter() - started, f"{type(exc).__name__}: {exc}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if isinstance(reason, TimeoutError) and not timeout_retried:
+                timeout_retried = True
+                continue
             return False, time.perf_counter() - started, f"{type(exc).__name__}: {reason}"
-    raise AssertionError("unreachable")
+
+
+def summarize_results(results: list[dict[str, Any]]) -> dict[str, int]:
+    """Count native successes, failover substitutions, and hard errors."""
+    return {
+        "native": sum(result["status"] == "ok" for result in results),
+        "substituted": sum(result["status"] == "substituted" for result in results),
+        "errors": sum(result["status"] == "error" for result in results),
+    }
+
+
+def run_is_unhealthy(counts: dict[str, int], total: int) -> bool:
+    """Fail only when nothing was served or hard errors exceed 10% of pool."""
+    served = counts["native"] + counts["substituted"]
+    return served == 0 or (total > 0 and counts["errors"] / total > HARD_ERROR_THRESHOLD)
 
 
 def breaker_states(base_url: str, key: str, timeout: float = PING_TIMEOUT_S) -> dict[str, str]:
@@ -205,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
             "detail": detail,
         }
         results[index] = result
-        mark = "ok " if ok else "SUB" if substituted else "ERR"
+        mark = "OK " if ok else "SUB" if substituted else "ERR"
         line = f"  {mark} {ref.provider}/{ref.model} — {latency:.1f}s"
         if not ok:
             line += f" — {detail}"
@@ -237,12 +267,11 @@ def main(argv: list[str] | None = None) -> int:
                     break
 
     final_results = [result for result in results if result is not None]
-    failures = sum(not result["ok"] for result in final_results)
-    substituted = sum(result["detail"].startswith("substituted:") for result in final_results)
+    counts = summarize_results(final_results)
     worst_latency = max((result["latency_s"] for result in final_results), default=0.0)
     print(
-        f"summary: {len(final_results) - failures} ok, {failures} ERR "
-        f"({substituted} substituted); worst latency {worst_latency:.1f}s"
+        f"summary: {counts['native']} native ok, {counts['substituted']} substituted, "
+        f"{counts['errors']} ERR; worst latency {worst_latency:.1f}s"
     )
 
     if args.json is not None:
@@ -253,10 +282,10 @@ def main(argv: list[str] | None = None) -> int:
         tripped = ", ".join(f"{name}={mode}" for name, mode in sorted(states.items()))
         print(f"  breakers: {tripped}")
 
-    if failures:
-        print(f"{failures}/{len(pool)} model(s) FAILED", file=sys.stderr)
+    if run_is_unhealthy(counts, len(pool)):
+        print(f"{counts['errors']}/{len(pool)} model(s) hard ERR", file=sys.stderr)
         return 1
-    print(f"all {len(pool)} models ok")
+    print(f"{counts['native'] + counts['substituted']}/{len(pool)} models served")
     return 0
 
 

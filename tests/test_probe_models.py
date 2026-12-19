@@ -90,6 +90,27 @@ def test_ping_retries_breaker_routing_503(monkeypatch) -> None:
     assert headers == ["1", "1"]
 
 
+def test_ping_retries_timeout_once_with_60_seconds(monkeypatch) -> None:
+    import contextlib
+
+    import scripts.probe_models as probe_models
+
+    calls = []
+
+    def urlopen(_request, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise TimeoutError("cold start")
+        return contextlib.nullcontext(
+            type("Response", (), {"read": lambda self: b'{"model":"m"}'})()
+        )
+
+    monkeypatch.setattr(probe_models.urllib.request, "urlopen", urlopen)
+    ok, _latency, detail = ping("https://router", "key", ModelRef("p", "m"), 45)
+    assert ok and detail == ""
+    assert calls == [45, 60.0]
+
+
 @pytest.mark.parametrize(
     ("response_body", "expected_ok", "expected_detail"),
     [
@@ -152,7 +173,7 @@ def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) 
 
     assert peak <= 3
     assert code == 1
-    assert "summary: 7 ok, 1 ERR" in capsys.readouterr().out
+    assert "summary: 7 native ok, 0 substituted, 1 ERR" in capsys.readouterr().out
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert len(report) == 8
     assert report[3] == {
@@ -174,3 +195,18 @@ def test_main_success_exit_code_with_serial_mode(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(probe_models, "breaker_states", lambda *_args: {})
     monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
     assert probe_models.main(["--config", str(config), "--concurrency", "1"]) == 0
+
+
+def test_summary_counts_substitution_separately_and_threshold_controls_exit() -> None:
+    import scripts.probe_models as probe_models
+
+    results = [
+        {"status": "ok"},
+        {"status": "substituted"},
+        {"status": "error"},
+    ]
+    counts = probe_models.summarize_results(results)
+    assert counts == {"native": 1, "substituted": 1, "errors": 1}
+    assert not probe_models.run_is_unhealthy(counts, 10)
+    assert probe_models.run_is_unhealthy({"native": 0, "substituted": 0, "errors": 10}, 10)
+    assert probe_models.run_is_unhealthy({"native": 8, "substituted": 0, "errors": 2}, 10)
