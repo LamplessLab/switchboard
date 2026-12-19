@@ -30,6 +30,7 @@ def test_health_reports_configured_pool_and_caps() -> None:
             "pool_context": {"window": None, "declared": 0, "models": 2},
             "spend_caps": {"ceiling_usd": 10.0, "window_s": 3600.0},
             "breakers": {},
+            "provider_failures": {},
             "latency_ms": {},
             "models": [
                 {
