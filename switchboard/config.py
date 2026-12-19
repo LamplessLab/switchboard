@@ -29,6 +29,7 @@ _TOP_LEVEL_FIELDS = {
     "expose_models",
     "exec_max_concurrent",
     "exec_queue_timeout_s",
+    "provider_failure_ttl_s",
     "sync_ignore_models",
 }
 _AUTH_FIELDS = {"mode", "keys_file"}
@@ -187,6 +188,9 @@ def load_config(
     exec_queue_timeout_s = _positive_number(
         raw.get("exec_queue_timeout_s", 30.0), "exec_queue_timeout_s"
     )
+    provider_failure_ttl_s = _positive_number(
+        raw.get("provider_failure_ttl_s", 900.0), "provider_failure_ttl_s"
+    )
     try:
         sheet = load_sheet(Path(sheet_path))
     except (OSError, CostError, ValueError) as exc:
@@ -218,4 +222,5 @@ def load_config(
         expose_models=expose_models,
         exec_max_concurrent=exec_max_concurrent,
         exec_queue_timeout_s=exec_queue_timeout_s,
+        provider_failure_ttl_s=provider_failure_ttl_s,
     )

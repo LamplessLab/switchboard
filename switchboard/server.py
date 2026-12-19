@@ -219,6 +219,7 @@ class ProxyConfig:
     rng: Rng = None
     env: Mapping[str, str] = field(default_factory=dict)
     timeout_s: float = 30.0
+    provider_failure_ttl_s: float = 900.0
     timeout_budgets: Mapping[str, float] = field(default_factory=dict)
     exec_max_concurrent: int = 3
     exec_queue_timeout_s: float = 30.0
@@ -365,6 +366,20 @@ def _auth_mode_label(config: ProxyConfig) -> str:
     if config.auth_mode == AUTH_MODE_KEYS:
         return "keys"
     return "bearer" if _expected_token(config.env) else "disabled"
+
+
+def _active_provider_failures(config: ProxyConfig) -> dict[str, dict[str, Any]]:
+    now = config.now()
+    active: dict[str, dict[str, Any]] = {}
+    for name, failure in config.provider_failures.items():
+        age_s = now - float(failure.get("timestamp", now))
+        if age_s <= config.provider_failure_ttl_s:
+            active[name] = {
+                **failure,
+                "age_ms": max(0.0, age_s * 1000),
+                "ttl_s": config.provider_failure_ttl_s,
+            }
+    return active
 
 
 def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
@@ -1299,7 +1314,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "breakers": {
                         name: state.mode for name, state in self.config.breaker_states.items()
                     },
-                    "provider_failures": dict(self.config.provider_failures),
+                    "provider_failures": _active_provider_failures(self.config),
                     "latency_ms": {
                         name: latency_percentiles(samples)
                         for name, samples in self.config.latency_windows.items()
@@ -1808,7 +1823,11 @@ class _Handler(BaseHTTPRequestHandler):
         retry_candidates: list[Candidate] = []
         for candidate in _candidates_for_class(self.config.providers, klass):
             failure = self.config.provider_failures.get(candidate.provider, {})
-            if failure.get("classification") in {"needs_auth", "out_of_credits"}:
+            failure_age = self.config.now() - float(failure.get("timestamp", self.config.now()))
+            if (
+                failure_age <= self.config.provider_failure_ttl_s
+                and failure.get("classification") in {"needs_auth", "out_of_credits"}
+            ):
                 continue
             breaker_transition(
                 self.config.breaker_states.get(candidate.provider, BreakerState()),

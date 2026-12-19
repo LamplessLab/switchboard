@@ -61,6 +61,11 @@ def test_exec_concurrency_config_loads(tmp_path: Path) -> None:
     assert config.exec_queue_timeout_s == 4.0
 
 
+def test_provider_failure_ttl_config_loads(tmp_path: Path) -> None:
+    config = _load(tmp_path, {**VALID, "provider_failure_ttl_s": 42})
+    assert config.provider_failure_ttl_s == 42.0
+
+
 def test_decider_model_can_be_configured(tmp_path: Path) -> None:
     config = _load(tmp_path, {**VALID, "decider_model": "vendor/model"})
     assert config.decider_model == "vendor/model"

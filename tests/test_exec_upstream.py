@@ -394,6 +394,40 @@ def test_health_records_exec_auth_classification() -> None:
         failure = payload["provider_failures"]["cli"]
         assert failure["classification"] == "needs_auth"
         assert isinstance(failure["timestamp"], (int, float))
+        assert failure["age_ms"] >= 0
+        assert failure["ttl_s"] == 900.0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("timestamp,should_route", [(0.0, True), (999.0, False)])
+def test_provider_failure_ttl_controls_routing(timestamp: float, should_route: bool) -> None:
+    provider = _exec_provider(
+        PY, "-c", "print('ok')", models=(Model("cli-model", frozenset({"text"})),)
+    )
+    config = ProxyConfig(
+        providers=[provider],
+        sheet=SHEET,
+        now=lambda: 1000.0,
+        env={"SWITCHBOARD_AUTH_TOKEN": TOKEN},
+        provider_failure_ttl_s=100.0,
+        provider_failures={"cli": {"classification": "needs_auth", "timestamp": timestamp}},
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=_NoHttpTransport())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=5) as response:  # noqa: S310
+            health = json.loads(response.read().decode())
+        assert ("cli" in health["provider_failures"]) is not should_route
+        status, _ = _post(f"http://{host}:{port}/v1/chat/completions", _body())
+        assert (status == 200) is should_route
+        if should_route:
+            assert "cli" not in config.provider_failures
+        else:
+            assert config.provider_failures["cli"]["classification"] == "needs_auth"
     finally:
         server.shutdown()
         server.server_close()
