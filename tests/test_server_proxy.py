@@ -798,6 +798,8 @@ def test_401_does_not_fail_over() -> None:
         assert status == 401
         assert payload["error"]["message"] == "Invalid API key"
         assert len(transport.calls) == 1
+        assert server.proxy_config.provider_failures["bravo"]["classification"] == "needs_auth"
+        assert "bravo/cheap-model" not in server.proxy_config.provider_failures
     finally:
         server.shutdown()
         server.server_close()

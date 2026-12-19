@@ -1822,11 +1822,15 @@ class _Handler(BaseHTTPRequestHandler):
         # is futile).
         retry_candidates: list[Candidate] = []
         for candidate in _candidates_for_class(self.config.providers, klass):
-            failure = self.config.provider_failures.get(candidate.provider, {})
-            failure_age = self.config.now() - float(failure.get("timestamp", self.config.now()))
-            if (
-                failure_age <= self.config.provider_failure_ttl_s
+            now = self.config.now()
+            failures = (
+                self.config.provider_failures.get(candidate.provider, {}),
+                self.config.provider_failures.get(_model_breaker_key(candidate), {}),
+            )
+            if any(
+                now - float(failure.get("timestamp", now)) <= self.config.provider_failure_ttl_s
                 and failure.get("classification") in {"needs_auth", "out_of_credits"}
+                for failure in failures
             ):
                 continue
             breaker_transition(
@@ -1865,6 +1869,7 @@ class _Handler(BaseHTTPRequestHandler):
             "error": {"message": "no upstream answered", "type": "upstream_error"}
         }
         skipped_providers: set[str] = set()
+        skipped_models: set[str] = set()
         attempts = 0
         saturation_only = False
         attempted_candidates = 0
@@ -1872,6 +1877,8 @@ class _Handler(BaseHTTPRequestHandler):
             if attempts >= 5:
                 break
             if candidate.provider in skipped_providers:
+                continue
+            if _model_breaker_key(candidate) in skipped_models:
                 continue
             attempts += 1
             attempted_candidates += 1
@@ -1953,13 +1960,21 @@ class _Handler(BaseHTTPRequestHandler):
             )
             error_details = json.dumps(upstream, default=str).lower()
             classification = classify_exec_failure(status, upstream)
+            error_text = json.dumps(upstream, default=str).lower()
+            model_identity_present = candidate.model.name.lower() in error_text
+            failure_key = (
+                _model_breaker_key(candidate)
+                if classification in {"needs_auth", "out_of_credits"} and model_identity_present
+                else chosen_provider
+            )
             if status >= 400:
-                self.config.provider_failures[chosen_provider] = {
+                self.config.provider_failures[failure_key] = {
                     "classification": classification,
                     "timestamp": self.config.now(),
                 }
             elif status < 400:
                 self.config.provider_failures.pop(chosen_provider, None)
+                self.config.provider_failures.pop(_model_breaker_key(candidate), None)
             account_quota_exhausted = status in (402, 429) and any(
                 marker in error_details
                 for marker in (
@@ -2030,7 +2045,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self.config.throttled_until[chosen_provider] = self.config.now() + throttle_for
             if failover_worthy:
                 if account_quota_exhausted or permanent_failure:
-                    skipped_providers.add(chosen_provider)
+                    if failure_key == _model_breaker_key(candidate):
+                        skipped_models.add(failure_key)
+                    else:
+                        skipped_providers.add(chosen_provider)
                 last_status = status
                 last_upstream = (
                     upstream

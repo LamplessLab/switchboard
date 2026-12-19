@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -317,7 +318,11 @@ def _start_server(*command: str) -> tuple[Any, str]:
     provider = _exec_provider(*command, models=(Model("cli-model", frozenset({"text"})),))
     config = ProxyConfig(
         providers=[provider],
-        sheet=SHEET,
+        sheet={
+            **SHEET,
+            "subq-savant-1.4": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
+            "nemotron-3.5-lightning": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
+        },
         ceiling_usd=10.0,
         window_s=3600.0,
         now=lambda: 1000.0,
@@ -396,6 +401,59 @@ def test_health_records_exec_auth_classification() -> None:
         assert isinstance(failure["timestamp"], (int, float))
         assert failure["age_ms"] >= 0
         assert failure["ttl_s"] == 900.0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_model_named_exec_auth_failure_only_quarantines_that_model() -> None:
+    provider = _exec_provider(
+        PY,
+        "-c",
+        "import sys; model=sys.argv[1]; "
+        "print('You need to sign in to use this model: kilo/subquadratic/subq-savant-1.4', file=sys.stderr) "
+        "if model == 'subq-savant-1.4' else print('sibling works'); "
+        "sys.exit(1 if model == 'subq-savant-1.4' else 0)",
+        "{model}",
+        models=(
+            Model("subq-savant-1.4", frozenset({"text"})),
+        ),
+    )
+    config = ProxyConfig(
+        providers=[provider],
+        sheet={
+            **SHEET,
+            "subq-savant-1.4": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
+            "nemotron-3.5-lightning": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
+        },
+        env={"SWITCHBOARD_AUTH_TOKEN": TOKEN},
+        provider_failure_ttl_s=100.0,
+    )
+    server = make_server(("127.0.0.1", 0), config, transport=_NoHttpTransport())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        status, _ = _post(
+            f"http://{host}:{port}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "ping"}]},
+        )
+        assert status == 502
+        assert "cli/subq-savant-1.4" in config.provider_failures
+        assert "cli" not in config.provider_failures
+        config.providers[0] = replace(
+            provider,
+            models=(
+                Model("subq-savant-1.4", frozenset({"text"})),
+                Model("nemotron-3.5-lightning", frozenset({"text"})),
+            ),
+        )
+        status, payload = _post(
+            f"http://{host}:{port}/v1/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "ping"}]},
+        )
+        assert status == 200
+        assert payload["choices"][0]["message"]["content"] == "sibling works"
     finally:
         server.shutdown()
         server.server_close()
