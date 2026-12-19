@@ -102,6 +102,7 @@ do not have its key.
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
 | `exec_max_concurrent` | integer | no | Maximum concurrent `exec` provider subprocesses across the hub; further requests queue. Must be >= 1. Defaults to `3`. |
 | `exec_queue_timeout_s` | number | no | Seconds a request may wait for an exec slot before the hub answers `503 exec queue saturated`. Defaults to `30`. |
+| `provider_failure_ttl_s` | number | no | Seconds an exec provider auth or credit failure remains active for routing and health. Defaults to `900`. |
 | `sync_ignore_models` | list of strings | no | Model ID globs excluded from `sync-free` additions (for example `openrouter/scaledown/toolcall*:free`). |
 
 Any other top-level key is rejected as `unknown top-level field(s)`.
@@ -503,6 +504,7 @@ rotation
 expose_models
 exec_max_concurrent
 exec_queue_timeout_s
+provider_failure_ttl_s
 sync_ignore_models
 timeouts
 circuit_breaker
