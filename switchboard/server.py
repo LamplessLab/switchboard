@@ -65,7 +65,7 @@ from switchboard.dashboard import (
     load_rows,
     render_dashboard_html,
 )
-from switchboard.exec_upstream import call_upstream
+from switchboard.exec_upstream import call_upstream, classify_exec_failure
 from switchboard.logging import default_logger
 from switchboard.price_overrides import (
     effective_sheet,
@@ -226,6 +226,7 @@ class ProxyConfig:
     breaker_failure_threshold: int = 3
     breaker_cooldown_s: float = 30.0
     breaker_states: dict[str, BreakerState] = field(default_factory=dict, repr=False)
+    provider_failures: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     latency_windows: dict[str, deque[float]] = field(default_factory=dict, repr=False)
     health_floor: float = DEFAULT_HEALTH_FLOOR
     epsilon: float = DEFAULT_EPSILON
@@ -1298,6 +1299,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "breakers": {
                         name: state.mode for name, state in self.config.breaker_states.items()
                     },
+                    "provider_failures": dict(self.config.provider_failures),
                     "latency_ms": {
                         name: latency_percentiles(samples)
                         for name, samples in self.config.latency_windows.items()
@@ -1805,6 +1807,9 @@ class _Handler(BaseHTTPRequestHandler):
         # is futile).
         retry_candidates: list[Candidate] = []
         for candidate in _candidates_for_class(self.config.providers, klass):
+            failure = self.config.provider_failures.get(candidate.provider, {})
+            if failure.get("classification") in {"needs_auth", "out_of_credits"}:
+                continue
             breaker_transition(
                 self.config.breaker_states.get(candidate.provider, BreakerState()),
                 now=self.config.now(),
@@ -1928,6 +1933,14 @@ class _Handler(BaseHTTPRequestHandler):
                 str(error_value.get("message", "")).lower() if isinstance(error_value, dict) else ""
             )
             error_details = json.dumps(upstream, default=str).lower()
+            classification = classify_exec_failure(status, upstream)
+            if status >= 400:
+                self.config.provider_failures[chosen_provider] = {
+                    "classification": classification,
+                    "timestamp": self.config.now(),
+                }
+            elif status < 400:
+                self.config.provider_failures.pop(chosen_provider, None)
             account_quota_exhausted = status in (402, 429) and any(
                 marker in error_details
                 for marker in (
@@ -1955,12 +1968,14 @@ class _Handler(BaseHTTPRequestHandler):
             failover_worthy = (
                 status == 429 or status == 402 or status >= 500 or model_not_found or capacity_4xx
             )
+            permanent_failure = classification in {"needs_auth", "out_of_credits"}
             model_key = _model_breaker_key(candidate)
             # A successful HTTP status is not a successful streaming request
             # until the response body has been consumed without error.
             if (
                 not no_breaker
                 and not exec_saturated
+                and not permanent_failure
                 and (
                     failover_worthy
                     or not (status < 400 and isinstance(upstream, (_SSEStream, bytes)))
@@ -1995,7 +2010,7 @@ class _Handler(BaseHTTPRequestHandler):
                 throttle_for = float(getattr(self.config, "rotation_backoff_s", 30.0))
                 self.config.throttled_until[chosen_provider] = self.config.now() + throttle_for
             if failover_worthy:
-                if account_quota_exhausted:
+                if account_quota_exhausted or permanent_failure:
                     skipped_providers.add(chosen_provider)
                 last_status = status
                 last_upstream = (

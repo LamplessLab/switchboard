@@ -19,6 +19,7 @@ import pytest
 
 from switchboard.exec_upstream import (
     build_command,
+    classify_exec_failure,
     exec_transport,
     messages_to_prompt,
 )
@@ -28,6 +29,20 @@ from switchboard.server import ProxyConfig, make_server
 
 PY = sys.executable
 TOKEN = "exec-test-token"
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "expected"),
+    [
+        (502, "You need to sign up to keep going. Run kilo auth login", "needs_auth"),
+        (502, "Insufficient credits for Command Code.", "out_of_credits"),
+        (502, "Free usage limit reached.", "out_of_credits"),
+        (429, "Too many requests", "rate_limited"),
+        (504, "timed out", "transient"),
+    ],
+)
+def test_classifies_provider_failures(status: int, message: str, expected: str) -> None:
+    assert classify_exec_failure(status, {"error": {"message": message}}) == expected
 
 
 def _exec_provider(*command: str, models: tuple[Model, ...] | None = None) -> Provider:
@@ -363,6 +378,27 @@ def test_server_surfaces_cli_failure_as_upstream_error() -> None:
         server.server_close()
 
 
+def test_health_records_exec_auth_classification() -> None:
+    server, base = _start_server(
+        PY,
+        "-c",
+        "import sys; print('Run kilo auth login to connect to Kilo Gateway', file=sys.stderr); sys.exit(1)",
+    )
+    try:
+        _post(
+            base + "/v1/chat/completions",
+            {"model": "cli-model", "messages": [{"role": "user", "content": "ping"}]},
+        )
+        with urllib.request.urlopen(base + "/health", timeout=5) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode())
+        failure = payload["provider_failures"]["cli"]
+        assert failure["classification"] == "needs_auth"
+        assert isinstance(failure["timestamp"], (int, float))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_health_reports_an_exec_provider() -> None:
     server, base = _start_server(PY, "-c", "print('ok')")
     try:
@@ -372,6 +408,7 @@ def test_health_reports_an_exec_provider() -> None:
         assert upstream["kind"] == "exec"
         assert upstream["base_url"] == ""
         assert upstream["model_count"] == 1
+        assert payload["provider_failures"] == {}
     finally:
         server.shutdown()
         server.server_close()

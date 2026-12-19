@@ -43,6 +43,37 @@ _ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
 _ERROR_TAIL = 400
 
 
+def classify_exec_failure(status: int, payload: object) -> str:
+    """Classify an upstream failure from CLI diagnostics or HTTP status."""
+    error = payload.get("error") if isinstance(payload, Mapping) else None
+    message = str(error.get("message", "")) if isinstance(error, Mapping) else str(payload)
+    text = message.lower()
+    if status == 401 or any(
+        marker in text
+        for marker in (
+            "auth login",
+            "sign up to keep going",
+            "unauthorized",
+            "invalid api key",
+            "authentication required",
+        )
+    ):
+        return "needs_auth"
+    if status == 402 or any(
+        marker in text
+        for marker in (
+            "insufficient credits",
+            "out of credits",
+            "free usage limit reached",
+            "prepaid_balance_exhausted",
+        )
+    ):
+        return "out_of_credits"
+    if status == 429 or any(marker in text for marker in ("rate limit", "rate-limited", "free-models-per-day")):
+        return "rate_limited"
+    return "transient"
+
+
 def _clean(text: str) -> str:
     """Strip ANSI escapes and surrounding whitespace from CLI output."""
     return _ANSI_OSC.sub("", _ANSI_CSI.sub("", text)).strip()
