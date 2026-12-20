@@ -282,8 +282,10 @@ def main(argv: list[str] | None = None) -> int:
     def report(index: int, ref: ModelRef, outcome: tuple[bool, float, str]) -> None:
         ok, latency, detail = outcome
         substituted = detail.startswith("substituted:")
+        chosen_model = detail.removeprefix("substituted:") if substituted else ref.model
         result = {
             "model": ref.model,
+            "chosen_model": chosen_model,
             "provider": ref.provider,
             "ok": ok,
             "status": "substituted" if substituted else "ok" if ok else "error",
@@ -329,6 +331,19 @@ def main(argv: list[str] | None = None) -> int:
         f"summary: {counts['native']} native ok, {counts['substituted']} substituted, "
         f"{counts['errors']} ERR; worst latency {worst_latency:.1f}s"
     )
+    effective_models = sorted(
+        {result["chosen_model"] for result in final_results if result["status"] != "error"}
+    )
+    diversity = ", ".join(effective_models)
+    print(
+        f"  diversity: {len(effective_models)} effective model(s) across "
+        f"{len(pool)} probed models: {diversity}"
+    )
+    if len(pool) >= 10 and len(effective_models) <= 2:
+        print(
+            f"  diversity: only {len(effective_models)} effective model(s) serving "
+            f"{len(pool)} probed models ({diversity})"
+        )
     lane_note = unhealthy_lane_note(final_results, lanes)
     if lane_note:
         print(f"  lane cause: {lane_note}")

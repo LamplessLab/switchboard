@@ -178,12 +178,38 @@ def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) 
     assert len(report) == 8
     assert report[3] == {
         "model": "m3",
+        "chosen_model": "m3",
         "provider": "p",
         "ok": False,
         "status": "error",
         "latency_s": 0.25,
         "detail": "failed",
     }
+
+
+def test_main_reports_effective_model_diversity(tmp_path, monkeypatch, capsys) -> None:
+    import scripts.probe_models as probe_models
+
+    config = tmp_path / "models.yaml"
+    config.write_text(
+        "providers:\n  - name: p\n    models:\n"
+        + "".join(f"      - name: m{i}\n" for i in range(10)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        probe_models,
+        "ping",
+        lambda _base, _key, ref, _timeout: (
+            True, 0.1, "substituted:shared" if ref.model != "m0" else ""
+        ),
+    )
+    monkeypatch.setattr(probe_models, "health_preflight", lambda *_args: ({}, [], {}))
+    monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
+
+    assert probe_models.main(["--config", str(config), "--concurrency", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "diversity: 2 effective model(s) across 10 probed models: m0, shared" in output
+    assert "diversity: only 2 effective model(s) serving 10 probed models (m0, shared)" in output
 
 
 def test_main_success_exit_code_with_serial_mode(tmp_path, monkeypatch) -> None:
