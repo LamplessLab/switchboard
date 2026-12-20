@@ -382,6 +382,68 @@ def _active_provider_failures(config: ProxyConfig) -> dict[str, dict[str, Any]]:
     return active
 
 
+def _health_lanes(
+    providers: Sequence[Provider],
+    models: Sequence[Mapping[str, Any]],
+    failures: Mapping[str, Mapping[str, Any]],
+    breakers: Mapping[str, str],
+    failure_ttl_s: float,
+) -> list[dict[str, Any]]:
+    """Compact provider summary derived only from /health's existing signals."""
+    rows_by_provider: dict[str, list[Mapping[str, Any]]] = {}
+    for row in models:
+        rows_by_provider.setdefault(str(row.get("provider", "")), []).append(row)
+    lanes = []
+    for provider in providers:
+        rows = rows_by_provider.get(provider.name, [])
+        healthy = sum(row.get("health") == "healthy" for row in rows)
+        state = "ok"
+        retry = 0
+        # Model failures quarantine only that model; report a lane quarantine
+        # while any configured model remains quarantined.
+        quarantines = []
+        for model in provider.models:
+            key = f"{provider.name}/{model.name}"
+            if breakers.get(key) == "open":
+                quarantines.append(("quarantined", 0))
+            failure = failures.get(key)
+            if failure:
+                remaining = max(0, int(failure_ttl_s - float(failure.get("age_ms", 0)) / 1000))
+                if remaining:
+                    quarantines.append(("quarantined", remaining))
+        provider_failure = failures.get(provider.name)
+        if provider_failure:
+            classification = str(provider_failure.get("classification", "transient"))
+            if classification in {
+                "needs_auth", "out_of_credits", "rate_limited", "timeout", "transient"
+            }:
+                # An open provider breaker is the stronger operational signal
+                # for transient/timeout failures; auth/credit/rate-limit
+                # classifications remain the more actionable explanation.
+                if (
+                    classification in {"transient", "timeout"}
+                    and breakers.get(provider.name) == "open"
+                ):
+                    state = "open_breaker"
+                else:
+                    state = classification
+        elif breakers.get(provider.name) == "open":
+            state = "open_breaker"
+        elif quarantines:
+            state = "quarantined"
+            retry = max(rem for _, rem in quarantines)
+        lanes.append(
+            {
+                "name": provider.name,
+                "state": state,
+                "retry_in_s": retry,
+                "healthy_models": healthy,
+                "total_models": len(provider.models),
+            }
+        )
+    return lanes
+
+
 def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
     length = int(handler.headers.get("Content-Length", "0") or "0")
     raw = handler.rfile.read(length) if length > 0 else b""
@@ -1296,6 +1358,11 @@ class _Handler(BaseHTTPRequestHandler):
                         "model_count": len(provider.models),
                     }
                 )
+            health_models = model_health_over_log(self.config.providers)
+            health_breakers = {
+                name: state.mode for name, state in self.config.breaker_states.items()
+            }
+            active_failures = _active_provider_failures(self.config)
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -1311,10 +1378,8 @@ class _Handler(BaseHTTPRequestHandler):
                     # can see which upstreams are tripped without guessing
                     # from latency spikes. mode "closed" = healthy,
                     # "open" = failing fast, "half_open" = probing.
-                    "breakers": {
-                        name: state.mode for name, state in self.config.breaker_states.items()
-                    },
-                    "provider_failures": _active_provider_failures(self.config),
+                    "breakers": health_breakers,
+                    "provider_failures": active_failures,
                     "latency_ms": {
                         name: latency_percentiles(samples)
                         for name, samples in self.config.latency_windows.items()
@@ -1323,7 +1388,11 @@ class _Handler(BaseHTTPRequestHandler):
                     # Per-model health + latency percentiles over the request
                     # log (server.log). Survives restarts, unlike the in-memory
                     # latency_ms window above, so uptime monitors see history.
-                    "models": model_health_over_log(self.config.providers),
+                    "models": health_models,
+                    "lanes": _health_lanes(
+                        self.config.providers, health_models, active_failures, health_breakers,
+                        self.config.provider_failure_ttl_s,
+                    ),
                 },
             )
             self._log_request(klass="text", outcome="ok")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from switchboard.providers import Model, Provider
+from switchboard.server import _health_lanes
 from tests.test_server_proxy import FakeTransport, _request, _start_server
 
 
@@ -50,6 +52,10 @@ def test_health_reports_configured_pool_and_caps() -> None:
                     "latency_ms": {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0},
                 },
             ],
+            "lanes": [
+                {"name": "bravo", "state": "ok", "retry_in_s": 0, "healthy_models": 0, "total_models": 1},
+                {"name": "alpha", "state": "ok", "retry_in_s": 0, "healthy_models": 0, "total_models": 1},
+            ],
         }
     finally:
         server.shutdown()
@@ -77,9 +83,39 @@ def test_health_reports_tripped_breaker() -> None:
         status, payload = _request("GET", f"{base}/health")
         assert status == 200
         assert payload["breakers"]["alpha"] == "open"
+        alpha = next(lane for lane in payload["lanes"] if lane["name"] == "alpha")
+        assert alpha["state"] == "open_breaker"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_health_lane_reports_model_quarantine_ttl_and_counts() -> None:
+    provider = Provider(
+        "alpha",
+        "remote",
+        "https://alpha.example/v1",
+        (Model("m1", frozenset({"text"})), Model("m2", frozenset({"text"}))),
+        "free",
+    )
+    lanes = _health_lanes(
+        [provider],
+        [
+            {"provider": "alpha", "model": "m1", "health": "healthy"},
+            {"provider": "alpha", "model": "m2", "health": "unknown"},
+        ],
+        {"alpha/m2": {"classification": "out_of_credits", "timestamp": 90.0, "age_ms": 2500.0}},
+        {}, 20.0,
+    )
+    assert lanes == [
+        {
+            "name": "alpha",
+            "state": "quarantined",
+            "retry_in_s": 17,
+            "healthy_models": 1,
+            "total_models": 2,
+        }
+    ]
 
 
 def test_health_never_returns_credentials_or_key_names() -> None:
