@@ -53,8 +53,20 @@ def test_health_reports_configured_pool_and_caps() -> None:
                 },
             ],
             "lanes": [
-                {"name": "bravo", "state": "ok", "retry_in_s": 0, "healthy_models": 0, "total_models": 1},
-                {"name": "alpha", "state": "ok", "retry_in_s": 0, "healthy_models": 0, "total_models": 1},
+                {
+                    "name": "bravo",
+                    "state": "ok",
+                    "retry_in_s": 0,
+                    "healthy_models": 0,
+                    "total_models": 1,
+                },
+                {
+                    "name": "alpha",
+                    "state": "ok",
+                    "retry_in_s": 0,
+                    "healthy_models": 0,
+                    "total_models": 1,
+                },
             ],
         }
     finally:
@@ -105,7 +117,8 @@ def test_health_lane_reports_model_quarantine_ttl_and_counts() -> None:
             {"provider": "alpha", "model": "m2", "health": "unknown"},
         ],
         {"alpha/m2": {"classification": "out_of_credits", "timestamp": 90.0, "age_ms": 2500.0}},
-        {}, 20.0,
+        {},
+        20.0,
     )
     assert lanes == [
         {

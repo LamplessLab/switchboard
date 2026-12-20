@@ -321,7 +321,9 @@ def _start_server(*command: str) -> tuple[Any, str]:
         sheet={
             **SHEET,
             "subq-savant-1.4": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
-            "nemotron-3.5-lightning": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
+            "nemotron-3.5-lightning": Price(
+                0.1, 0.4, "test", "https://example/pricing", "2026-12-19"
+            ),
         },
         ceiling_usd=10.0,
         window_s=3600.0,
@@ -387,7 +389,8 @@ def test_health_records_exec_auth_classification() -> None:
     server, base = _start_server(
         PY,
         "-c",
-        "import sys; print('Run kilo auth login to connect to Kilo Gateway', file=sys.stderr); sys.exit(1)",
+        "import sys; print('Run kilo auth login to connect to Kilo Gateway', file=sys.stderr); "
+        "sys.exit(1)",
     )
     try:
         _post(
@@ -411,20 +414,21 @@ def test_model_named_exec_auth_failure_only_quarantines_that_model() -> None:
         PY,
         "-c",
         "import sys; model=sys.argv[1]; "
-        "print('You need to sign in to use this model: kilo/subquadratic/subq-savant-1.4', file=sys.stderr) "
+        "print('You need to sign in to use this model: "
+        "kilo/subquadratic/subq-savant-1.4', file=sys.stderr) "
         "if model == 'subq-savant-1.4' else print('sibling works'); "
         "sys.exit(1 if model == 'subq-savant-1.4' else 0)",
         "{model}",
-        models=(
-            Model("subq-savant-1.4", frozenset({"text"})),
-        ),
+        models=(Model("subq-savant-1.4", frozenset({"text"})),),
     )
     config = ProxyConfig(
         providers=[provider],
         sheet={
             **SHEET,
             "subq-savant-1.4": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
-            "nemotron-3.5-lightning": Price(0.1, 0.4, "test", "https://example/pricing", "2026-12-19"),
+            "nemotron-3.5-lightning": Price(
+                0.1, 0.4, "test", "https://example/pricing", "2026-12-19"
+            ),
         },
         env={"SWITCHBOARD_AUTH_TOKEN": TOKEN},
         provider_failure_ttl_s=100.0,
@@ -477,7 +481,7 @@ def test_provider_failure_ttl_controls_routing(timestamp: float, should_route: b
     thread.start()
     host, port = server.server_address
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=5) as response:  # noqa: S310
+        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=5) as response:
             health = json.loads(response.read().decode())
         assert ("cli" in health["provider_failures"]) is not should_route
         status, _ = _post(f"http://{host}:{port}/v1/chat/completions", _body())

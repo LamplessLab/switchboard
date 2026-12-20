@@ -441,10 +441,20 @@ def test_render_dashboard_html_shows_breaker_state() -> None:
 def test_dashboard_renders_health_lanes_and_retry() -> None:
     lanes = [
         {"name": "p1", "state": "ok", "retry_in_s": 0, "healthy_models": 2, "total_models": 2},
-        {"name": "p2", "state": "rate_limited", "retry_in_s": 17, "healthy_models": 1, "total_models": 3},
+        {
+            "name": "p2",
+            "state": "rate_limited",
+            "retry_in_s": 17,
+            "healthy_models": 1,
+            "total_models": 3,
+        },
     ]
     data = build_dashboard_data(
-        [], providers=PROVIDERS, breaker_states={}, auth_mode="bearer", now=NOW,
+        [],
+        providers=PROVIDERS,
+        breaker_states={},
+        auth_mode="bearer",
+        now=NOW,
         health_payload={"lanes": lanes},
     )
     assert data["lanes"] == lanes
@@ -456,7 +466,11 @@ def test_dashboard_renders_health_lanes_and_retry() -> None:
 
 def test_dashboard_missing_health_lanes_is_empty() -> None:
     data = build_dashboard_data(
-        [], providers=PROVIDERS, breaker_states={}, auth_mode="bearer", now=NOW,
+        [],
+        providers=PROVIDERS,
+        breaker_states={},
+        auth_mode="bearer",
+        now=NOW,
     )
     assert data["lanes"] == []
     assert 'id="lanes-tbody"' in render_dashboard_html(data)
