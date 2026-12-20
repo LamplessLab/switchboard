@@ -415,7 +415,11 @@ def _health_lanes(
         if provider_failure:
             classification = str(provider_failure.get("classification", "transient"))
             if classification in {
-                "needs_auth", "out_of_credits", "rate_limited", "timeout", "transient"
+                "needs_auth",
+                "out_of_credits",
+                "rate_limited",
+                "timeout",
+                "transient",
             }:
                 # An open provider breaker is the stronger operational signal
                 # for transient/timeout failures; auth/credit/rate-limit
@@ -1398,7 +1402,10 @@ class _Handler(BaseHTTPRequestHandler):
                     # latency_ms window above, so uptime monitors see history.
                     "models": health_models,
                     "lanes": _health_lanes(
-                        self.config.providers, health_models, active_failures, health_breakers,
+                        self.config.providers,
+                        health_models,
+                        active_failures,
+                        health_breakers,
                         self.config.provider_failure_ttl_s,
                     ),
                 },

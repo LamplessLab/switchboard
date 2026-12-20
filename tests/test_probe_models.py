@@ -200,7 +200,9 @@ def test_main_reports_effective_model_diversity(tmp_path, monkeypatch, capsys) -
         probe_models,
         "ping",
         lambda _base, _key, ref, _timeout: (
-            True, 0.1, "substituted:shared" if ref.model != "m0" else ""
+            True,
+            0.1,
+            "substituted:shared" if ref.model != "m0" else "",
         ),
     )
     monkeypatch.setattr(probe_models, "health_preflight", lambda *_args: ({}, [], {}))
@@ -240,25 +242,43 @@ def test_summary_counts_substitution_separately_and_threshold_controls_exit() ->
 
 def test_health_preflight_parses_lanes_and_provider_failures(monkeypatch) -> None:
     import json
-    import contextlib
 
     import scripts.probe_models as probe_models
 
     payload = {
         "breakers": {"cmdc": "closed"},
-        "lanes": [{
-            "name": "cmdc", "state": "out_of_credits", "healthy_models": 0,
-            "total_models": 8, "retry_in_s": 0,
-        }],
+        "lanes": [
+            {
+                "name": "cmdc",
+                "state": "out_of_credits",
+                "healthy_models": 0,
+                "total_models": 8,
+                "retry_in_s": 0,
+            }
+        ],
         "provider_failures": {"cmdc": {"classification": "out_of_credits"}},
     }
-    response = type("Response", (), {"__enter__": lambda self: self, "__exit__": lambda *args: None,
-                                    "read": lambda self: json.dumps(payload).encode()})()
+    response = type(
+        "Response",
+        (),
+        {
+            "__enter__": lambda self: self,
+            "__exit__": lambda *args: None,
+            "read": lambda self: json.dumps(payload).encode(),
+        },
+    )()
     monkeypatch.setattr(probe_models.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
     states, lanes, failures = probe_models.health_preflight("https://router", "key")
     assert states == {"cmdc": "closed"}
-    assert lanes == [{"name": "cmdc", "state": "out_of_credits", "healthy_models": 0,
-                      "total_models": 8, "retry_in_s": 0}]
+    assert lanes == [
+        {
+            "name": "cmdc",
+            "state": "out_of_credits",
+            "healthy_models": 0,
+            "total_models": 8,
+            "retry_in_s": 0,
+        }
+    ]
     assert failures["cmdc"]["classification"] == "out_of_credits"
 
 
@@ -268,5 +288,10 @@ def test_unhealthy_lane_note_requires_one_non_ok_error_lane() -> None:
     lanes = [{"name": "cmdc", "state": "needs_auth"}]
     results = [{"provider": "cmdc", "status": "error"}, {"provider": "cmdc", "status": "error"}]
     assert probe_models.unhealthy_lane_note(results, lanes) == "needs_auth"
-    assert probe_models.unhealthy_lane_note(results + [{"provider": "other", "status": "error"}], lanes) is None
+    assert (
+        probe_models.unhealthy_lane_note(
+            [*results, {"provider": "other", "status": "error"}], lanes
+        )
+        is None
+    )
     assert probe_models.unhealthy_lane_note([{"provider": "cmdc", "status": "ok"}], lanes) is None

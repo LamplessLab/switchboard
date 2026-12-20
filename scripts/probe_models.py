@@ -140,7 +140,7 @@ def ping(
                 timeout_retried = True
                 continue
             return False, time.perf_counter() - started, f"{type(exc).__name__}: {exc}"
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, OSError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(reason, TimeoutError) and not timeout_retried:
                 timeout_retried = True
@@ -189,9 +189,7 @@ def health_preflight(
             lanes.append(
                 {
                     "name": lane["name"],
-                    "state": lane.get("state")
-                    if isinstance(lane.get("state"), str)
-                    else "unknown",
+                    "state": lane.get("state") if isinstance(lane.get("state"), str) else "unknown",
                     "healthy_models": lane.get("healthy_models", 0),
                     "total_models": lane.get("total_models", 0),
                     "retry_in_s": lane.get("retry_in_s", 0),
@@ -209,9 +207,7 @@ def breaker_states(base_url: str, key: str, timeout: float = PING_TIMEOUT_S) -> 
     return health_preflight(base_url, key, timeout)[0]
 
 
-def unhealthy_lane_note(
-    results: list[dict[str, Any]], lanes: list[dict[str, Any]]
-) -> str | None:
+def unhealthy_lane_note(results: list[dict[str, Any]], lanes: list[dict[str, Any]]) -> str | None:
     """Return a lane's verbatim state when all errors map to that one lane."""
     errors = [result for result in results if result.get("status") == "error"]
     if not errors:

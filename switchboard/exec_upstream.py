@@ -86,7 +86,9 @@ def classify_exec_failure(status: int, payload: object) -> str:
         )
     ):
         return "out_of_credits"
-    if status == 429 or any(marker in text for marker in ("rate limit", "rate-limited", "free-models-per-day")):
+    if status == 429 or any(
+        marker in text for marker in ("rate limit", "rate-limited", "free-models-per-day")
+    ):
         return "rate_limited"
     return "transient"
 
