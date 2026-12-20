@@ -47,15 +47,37 @@ def run(
         for result in results
     ]
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    buckets = {
+        "ok": sum(row["status"] == "ok" for row in report),
+        "error": sum(row["status"] == "error" for row in report),
+        "quota_skipped": sum(row["status"] == "quota_skipped" for row in report),
+    }
+    out_path.write_text(
+        json.dumps({"outcomes": report, "buckets": buckets}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     failed = 0
+    counts = {"ok": 0, "error": 0, "quota_skipped": 0}
+    skipped_by_provider: dict[str, int] = {}
     for result in report:
-        status = "OK" if result["status"] == "ok" else "ERROR"
+        state = str(result["status"])
+        counts[state] = counts.get(state, 0) + 1
+        status = "OK" if state == "ok" else ("QUOTA" if state == "quota_skipped" else "ERROR")
         suffix = f" — {result['reason']}" if result["reason"] else ""
         print(f"{status:5} {result['provider']}/{result['model']}{suffix}")
-        failed += result["status"] != "ok"
-    print(f"{len(report) - failed}/{len(report)} model probes succeeded; report: {out_path}")
+        failed += state == "error"
+        if state == "quota_skipped":
+            provider = str(result["provider"])
+            skipped_by_provider[provider] = skipped_by_provider.get(provider, 0) + 1
+    for provider, count in skipped_by_provider.items():
+        if count > 1:
+            print(f"skipped remaining {count - 1} {provider} models: free daily quota exhausted")
+    counts["quota_skipped"] = sum(row["status"] == "quota_skipped" for row in report)
+    print(
+        f"{counts['ok']}/{len(report)} model probes succeeded "
+        f"({counts['quota_skipped']} quota skipped); report: {out_path}"
+    )
     if quarantine:
         print("Quarantine recommendations:")
         for model_key, reason in quarantine.items():

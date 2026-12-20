@@ -17,5 +17,5 @@ install -m 0755 "$ROOT/scripts/catalog_probe_wrapper.sh" "$HOSTED/catalog_probe_
 
 launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
 launchctl load -w "$PLIST"
-printf 'Installed and loaded %s\nPlist: %s\nWrapper: %s/catalog_probe_wrapper.sh\nSchedule: daily at 03:30\nLog: %s/catalog_probe.log\n' \
+printf 'Installed and loaded %s\nPlist: %s\nWrapper: %s/catalog_probe_wrapper.sh\nSchedule: daily at 16:05\nLog: %s/catalog_probe.log\n' \
   "$LABEL" "$PLIST" "$HOSTED" "$HOSTED"

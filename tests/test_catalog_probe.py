@@ -67,7 +67,7 @@ def test_launchd_plist_renderer_contains_schedule_paths_and_no_credentials(
         "/bin/bash",
         str(hosted / "catalog_probe_wrapper.sh"),
     ]
-    assert payload["StartCalendarInterval"] == {"Hour": 3, "Minute": 30}
+    assert payload["StartCalendarInterval"] == {"Hour": 16, "Minute": 5}
     assert payload["StandardOutPath"] == str(hosted / "catalog_probe.log")
     assert payload["StandardErrorPath"] == str(hosted / "catalog_probe.log")
     rendered = render_plist(tmp_path).decode()
@@ -184,6 +184,41 @@ def test_probe_classifies_timeout_and_redacts_secret() -> None:
     assert "secret-value" not in json.dumps(results)
 
 
+def test_probe_skips_provider_after_openrouter_daily_quota() -> None:
+    plan = [
+        {
+            "provider": "openrouter",
+            "model": name,
+            "model_key": f"openrouter/{name}",
+            "base_url": "https://openrouter.test",
+            "key_env": "",
+        }
+        for name in ("a", "b", "c")
+    ]
+    calls: list[str] = []
+
+    def transport(_url: str, model: str, _key: str | None, _timeout: float) -> tuple[int, str]:
+        calls.append(model)
+        return (429, "free-models-per-day exceeded") if model == "a" else (200, "")
+
+    results = probe_models(plan, transport=transport)
+    assert calls == ["a"]
+    assert [row["status"] for row in results] == ["quota_skipped"] * 3
+
+
+def test_probe_classifies_header_quota_source() -> None:
+    plan = build_probe_plan(_providers())[:1]
+    result = probe_models(
+        plan,
+        transport=lambda *_: (
+            429,
+            "rate limit",
+            {"X-RateLimit-Limit-Source": "openrouter_free_tier_daily"},
+        ),
+    )[0]
+    assert result["status"] == "quota_skipped"
+
+
 def test_nightly_report_has_no_keys_or_internal_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -220,7 +255,8 @@ def test_nightly_report_has_no_keys_or_internal_fields(
     assert run(config, output, 1.0) == 1
     written = output.read_text(encoding="utf-8")
     payload = json.loads(written)
-    assert set(payload[0]) == {"provider", "model", "status", "reason"}
+    assert set(payload) == {"outcomes", "buckets"}
+    assert set(payload["outcomes"][0]) == {"provider", "model", "status", "reason"}
     assert "do-not-write-this" not in written
 
 

@@ -15,7 +15,7 @@ def render_plist(home: Path | str) -> bytes:
     payload = {
         "Label": LABEL,
         "ProgramArguments": ["/bin/bash", str(hosted / "catalog_probe_wrapper.sh")],
-        "StartCalendarInterval": {"Hour": 3, "Minute": 30},
+        "StartCalendarInterval": {"Hour": 16, "Minute": 5},
         "StandardOutPath": str(hosted / "catalog_probe.log"),
         "StandardErrorPath": str(hosted / "catalog_probe.log"),
     }

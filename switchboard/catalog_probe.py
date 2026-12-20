@@ -15,7 +15,9 @@ from switchboard.providers import Provider
 
 ProbePlanEntry = dict[str, str]
 ProbeResult = dict[str, object]
-Transport = Callable[[str, str, str | None, float], tuple[int, str]]
+Transport = Callable[
+    [str, str, str | None, float], tuple[int, str] | tuple[int, str, Mapping[str, str]]
+]
 
 
 def build_probe_plan(providers: Sequence[Provider]) -> list[ProbePlanEntry]:
@@ -71,7 +73,9 @@ def quarantine_plan(
     return dict(sorted(recommendations.items()))
 
 
-def _http_transport(url: str, model: str, key: str | None, timeout_s: float) -> tuple[int, str]:
+def _http_transport(
+    url: str, model: str, key: str | None, timeout_s: float
+) -> tuple[int, str, Mapping[str, str]]:
     body = json.dumps(
         {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
     ).encode("utf-8")
@@ -81,9 +85,17 @@ def _http_transport(url: str, model: str, key: str | None, timeout_s: float) -> 
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:  # noqa: S310
-            return response.status, response.read().decode("utf-8", "replace")[:1000]
+            return (
+                response.status,
+                response.read().decode("utf-8", "replace")[:1000],
+                response.headers,
+            )
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", "replace")[:1000]
+        return (
+            exc.code,
+            exc.read().decode("utf-8", "replace")[:1000],
+            dict(exc.headers) if exc.headers else {},
+        )
 
 
 def probe_models(
@@ -99,18 +111,41 @@ def probe_models(
 
     environment = os.environ if env is None else env
     results: list[ProbeResult] = []
+    exhausted_providers: set[str] = set()
     for entry in plan:
+        if entry["provider"] in exhausted_providers:
+            results.append(
+                {
+                    "provider": entry["provider"],
+                    "model": entry["model"],
+                    "model_key": entry["model_key"],
+                    "status": "quota_skipped",
+                    "reason": "free daily quota exhausted",
+                    "checked_at": now(),
+                }
+            )
+            continue
         key_env = entry.get("key_env", "")
         key = entry.get("_api_key") or (environment.get(key_env) if key_env else None)
         url = entry["base_url"].rstrip("/") + "/chat/completions"
         checked_at = now()
         try:
-            status, raw_reason = transport(url, entry["model"], key, timeout_s)
+            response = transport(url, entry["model"], key, timeout_s)
+            status, raw_reason = response[:2]
+            headers = response[2] if len(response) == 3 else {}
             if 200 <= status < 300:
                 result: ProbeResult = {"status": "ok", "reason": ""}
                 error_class = ""
             else:
-                if status == 429:
+                quota_hit = status == 429 and (
+                    "free-models-per-day" in raw_reason.lower()
+                    or str(headers.get("X-RateLimit-Limit-Source", "")).lower()
+                    == "openrouter_free_tier_daily"
+                )
+                if quota_hit:
+                    error_class = "quota_skipped"
+                    exhausted_providers.add(entry["provider"])
+                elif status == 429:
                     error_class = "upstream_transient"
                 elif 400 <= status < 500:
                     error_class = "upstream_4xx"
@@ -120,7 +155,7 @@ def probe_models(
                 if key:
                     reason = reason.replace(key, "[REDACTED]")
                 result = {
-                    "status": "error",
+                    "status": "quota_skipped" if quota_hit else "error",
                     "reason": reason,
                     "error_class": error_class,
                     "status_code": status,
