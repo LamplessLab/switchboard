@@ -239,7 +239,7 @@ class ProxyConfig:
     # picking the top one, and a 429 from an upstream parks that provider in
     # ``throttled_until`` for ``rotation_backoff_s`` so bursty limits are
     # spread across the pool instead of hammering one upstream.
-    rotation_enabled: bool = False
+    rotation_enabled: bool = True
     rotation_weighted: bool = True
     rotation_backoff_s: float = 30.0
     rotation_cursors: dict[tuple[str, str], int] = field(default_factory=dict, repr=False)
@@ -663,32 +663,28 @@ def _select_candidate(
     if not ranked:
         raise LookupError(f"no model available for class {class_name!r}")
 
-    # Free-tier routing: explore among capable free models (ε-greedy) so
-    # traffic distributes across k3.1-pro, mistral, minimax, etc. instead of
-    # always picking the single highest-ranked model. Non-free tier keeps the
-    # Thompson-sampling availability routing.
-    free_candidates = [c for c in ranked if c.cost_tier == "free"]
-    if free_candidates:
-        if getattr(config, "rotation_enabled", False) and len(free_candidates) >= 2:
-            # Weighted round-robin across the free tier: cycle through the
-            # candidates so bursty limits spread over the whole pool instead
-            # of hammering the single highest-ranked model.
-            key = ("free", class_name)
-            cursor = config.rotation_cursors.get(key, 0)
-            chosen, nxt = _rotation_pick(
-                free_candidates, cursor, getattr(config, "rotation_weighted", True)
-            )
-            config.rotation_cursors[key] = nxt
-        else:
-            # ε-greedy exploration among free candidates. With probability epsilon
-            # pick uniformly; otherwise pick the highest-ranked (most capable).
-            eps = getattr(config, "free_epsilon", 0.1)
-            if eps > 0.0 and config.rng.random() < eps:
-                idx = int(config.rng.random() * len(free_candidates))
-                idx = min(idx, len(free_candidates) - 1)
-                chosen = free_candidates[idx]
+    # Implicit requests rotate across all healthy, non-quarantined candidates.
+    # Interleave providers before sibling models so the cycle spreads across
+    # independent upstream lanes. Explicit model requests remain pinned above.
+    if requested is None and len(ranked) >= 2 and getattr(config, "rotation_enabled", True):
+        first_by_provider: list[Candidate] = []
+        remaining: list[Candidate] = []
+        seen_providers: set[str] = set()
+        for candidate in ranked:
+            if candidate.provider not in seen_providers:
+                first_by_provider.append(candidate)
+                seen_providers.add(candidate.provider)
             else:
-                chosen = free_candidates[0]
+                remaining.append(candidate)
+        rotation_pool = first_by_provider + remaining
+        key = ("all", class_name)
+        cursor = config.rotation_cursors.get(key, 0)
+        chosen, nxt = _rotation_pick(
+            rotation_pool, cursor, getattr(config, "rotation_weighted", True)
+        )
+        config.rotation_cursors[key] = nxt
+    elif ranked:
+        chosen = ranked[0]
     else:
         members = [Member(candidate=c) for c in ranked]
         decision = choose(

@@ -668,6 +668,24 @@ def test_rotation_round_robins_free_tier_across_requests() -> None:
     assert any("bravo.example" in u for u in urls)
 
 
+def test_implicit_substitutions_use_multiple_healthy_models() -> None:
+    from switchboard.server import _select_candidate
+
+    config = ProxyConfig(
+        providers=_two_free_providers(),
+        sheet=SHEET,
+        ceiling_usd=10.0,
+        window_s=3600.0,
+        now=lambda: 1000.0,
+        rotation_enabled=True,
+    )
+    effective = {
+        _select_candidate(config, {"messages": [{"role": "user", "content": "hi"}]}).name
+        for _ in range(8)
+    }
+    assert len(effective) > 1
+
+
 def test_429_throttles_provider_and_rotates_to_next() -> None:
     transport = FakeTransport(
         [

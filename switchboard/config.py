@@ -158,7 +158,7 @@ def load_config(
     if not 0.0 <= float(free_epsilon) <= 1.0:
         raise ValidationError("free_epsilon must be in [0, 1]")
     rotation_raw = raw.get("rotation")
-    rotation_enabled = False
+    rotation_enabled = True
     rotation_weighted = True
     rotation_backoff_s = 30.0
     if rotation_raw is not None:
@@ -167,7 +167,7 @@ def load_config(
         unknown_r = sorted(set(rotation_raw) - {"enabled", "weighted", "backoff_s"})
         if unknown_r:
             raise ValidationError(f"rotation: unknown field(s) {unknown_r}")
-        rotation_enabled = rotation_raw.get("enabled", False)
+        rotation_enabled = rotation_raw.get("enabled", True)
         rotation_weighted = rotation_raw.get("weighted", True)
         rotation_backoff_s = rotation_raw.get("backoff_s", 30.0)
         if not isinstance(rotation_enabled, bool):
