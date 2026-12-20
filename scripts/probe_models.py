@@ -163,8 +163,10 @@ def run_is_unhealthy(counts: dict[str, int], total: int) -> bool:
     return served == 0 or (total > 0 and counts["errors"] / total > HARD_ERROR_THRESHOLD)
 
 
-def breaker_states(base_url: str, key: str, timeout: float = PING_TIMEOUT_S) -> dict[str, str]:
-    """Per-provider breaker mode from /health (empty when the field is absent)."""
+def health_preflight(
+    base_url: str, key: str, timeout: float = PING_TIMEOUT_S
+) -> tuple[dict[str, str], list[dict[str, Any]], dict[str, Any]]:
+    """Read optional breaker, lane, and provider failure signals from /health."""
     request = urllib.request.Request(
         _validated_url(base_url, "/health"),
         headers={"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT},
@@ -173,9 +175,55 @@ def breaker_states(base_url: str, key: str, timeout: float = PING_TIMEOUT_S) -> 
         with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-        return {}
-    states = payload.get("breakers") if isinstance(payload, dict) else None
-    return dict(states) if isinstance(states, dict) else {}
+        return {}, [], {}
+    if not isinstance(payload, dict):
+        return {}, [], {}
+    states = payload.get("breakers")
+    raw_lanes = payload.get("lanes")
+    failures = payload.get("provider_failures")
+    lanes = []
+    if isinstance(raw_lanes, list):
+        for lane in raw_lanes:
+            if not isinstance(lane, dict) or not isinstance(lane.get("name"), str):
+                continue
+            lanes.append(
+                {
+                    "name": lane["name"],
+                    "state": lane.get("state")
+                    if isinstance(lane.get("state"), str)
+                    else "unknown",
+                    "healthy_models": lane.get("healthy_models", 0),
+                    "total_models": lane.get("total_models", 0),
+                    "retry_in_s": lane.get("retry_in_s", 0),
+                }
+            )
+    return (
+        dict(states) if isinstance(states, dict) else {},
+        lanes,
+        failures if isinstance(failures, dict) else {},
+    )
+
+
+def breaker_states(base_url: str, key: str, timeout: float = PING_TIMEOUT_S) -> dict[str, str]:
+    """Compatibility wrapper returning per-provider breaker modes."""
+    return health_preflight(base_url, key, timeout)[0]
+
+
+def unhealthy_lane_note(
+    results: list[dict[str, Any]], lanes: list[dict[str, Any]]
+) -> str | None:
+    """Return a lane's verbatim state when all errors map to that one lane."""
+    errors = [result for result in results if result.get("status") == "error"]
+    if not errors:
+        return None
+    providers = {result.get("provider") for result in errors}
+    if len(providers) != 1:
+        return None
+    provider = next(iter(providers))
+    lane = next((item for item in lanes if item.get("name") == provider), None)
+    if lane is None or lane.get("state") in (None, "ok"):
+        return None
+    return str(lane["state"])
 
 
 def key_from_dotenv(path: Path, name: str) -> str:
@@ -219,6 +267,14 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{args.key_env} is not set — refusing to probe")
 
     pool = load_pool(args.config)
+    states, lanes, _provider_failures = health_preflight(args.base_url, key, args.timeout)
+    non_ok_lanes = [lane for lane in lanes if lane.get("state") != "ok"]
+    if non_ok_lanes:
+        lane_line = ", ".join(
+            f"{lane['name']}: {lane['state']} {lane['healthy_models']}/{lane['total_models']}"
+            for lane in non_ok_lanes
+        )
+        print(f"lanes: {lane_line}")
     print(f"probing {len(pool)} models via {args.base_url}")
 
     results: list[dict[str, Any] | None] = [None] * len(pool)
@@ -273,11 +329,13 @@ def main(argv: list[str] | None = None) -> int:
         f"summary: {counts['native']} native ok, {counts['substituted']} substituted, "
         f"{counts['errors']} ERR; worst latency {worst_latency:.1f}s"
     )
+    lane_note = unhealthy_lane_note(final_results, lanes)
+    if lane_note:
+        print(f"  lane cause: {lane_note}")
 
     if args.json is not None:
         args.json.write_text(json.dumps(final_results, indent=2) + "\n", encoding="utf-8")
 
-    states = breaker_states(args.base_url, key, args.timeout)
     if states:
         tripped = ", ".join(f"{name}={mode}" for name, mode in sorted(states.items()))
         print(f"  breakers: {tripped}")

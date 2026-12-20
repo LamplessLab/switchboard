@@ -165,7 +165,7 @@ def test_main_bounds_concurrency_and_writes_json(tmp_path, monkeypatch, capsys) 
         return ref.model != "m3", 0.25, "failed" if ref.model == "m3" else ""
 
     monkeypatch.setattr(probe_models, "ping", fake_ping)
-    monkeypatch.setattr(probe_models, "breaker_states", lambda *_args: {})
+    monkeypatch.setattr(probe_models, "health_preflight", lambda *_args: ({}, [], {}))
     monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
     code = probe_models.main(
         ["--config", str(config), "--concurrency", "3", "--json", str(report_path)]
@@ -192,7 +192,7 @@ def test_main_success_exit_code_with_serial_mode(tmp_path, monkeypatch) -> None:
     config = tmp_path / "models.yaml"
     config.write_text("providers:\n  - name: p\n    models:\n      - name: m\n", encoding="utf-8")
     monkeypatch.setattr(probe_models, "ping", lambda *_args: (True, 0.1, ""))
-    monkeypatch.setattr(probe_models, "breaker_states", lambda *_args: {})
+    monkeypatch.setattr(probe_models, "health_preflight", lambda *_args: ({}, [], {}))
     monkeypatch.setenv("SWITCHBOARD_API_KEY", "key")
     assert probe_models.main(["--config", str(config), "--concurrency", "1"]) == 0
 
@@ -210,3 +210,37 @@ def test_summary_counts_substitution_separately_and_threshold_controls_exit() ->
     assert not probe_models.run_is_unhealthy(counts, 10)
     assert probe_models.run_is_unhealthy({"native": 0, "substituted": 0, "errors": 10}, 10)
     assert probe_models.run_is_unhealthy({"native": 8, "substituted": 0, "errors": 2}, 10)
+
+
+def test_health_preflight_parses_lanes_and_provider_failures(monkeypatch) -> None:
+    import json
+    import contextlib
+
+    import scripts.probe_models as probe_models
+
+    payload = {
+        "breakers": {"cmdc": "closed"},
+        "lanes": [{
+            "name": "cmdc", "state": "out_of_credits", "healthy_models": 0,
+            "total_models": 8, "retry_in_s": 0,
+        }],
+        "provider_failures": {"cmdc": {"classification": "out_of_credits"}},
+    }
+    response = type("Response", (), {"__enter__": lambda self: self, "__exit__": lambda *args: None,
+                                    "read": lambda self: json.dumps(payload).encode()})()
+    monkeypatch.setattr(probe_models.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+    states, lanes, failures = probe_models.health_preflight("https://router", "key")
+    assert states == {"cmdc": "closed"}
+    assert lanes == [{"name": "cmdc", "state": "out_of_credits", "healthy_models": 0,
+                      "total_models": 8, "retry_in_s": 0}]
+    assert failures["cmdc"]["classification"] == "out_of_credits"
+
+
+def test_unhealthy_lane_note_requires_one_non_ok_error_lane() -> None:
+    import scripts.probe_models as probe_models
+
+    lanes = [{"name": "cmdc", "state": "needs_auth"}]
+    results = [{"provider": "cmdc", "status": "error"}, {"provider": "cmdc", "status": "error"}]
+    assert probe_models.unhealthy_lane_note(results, lanes) == "needs_auth"
+    assert probe_models.unhealthy_lane_note(results + [{"provider": "other", "status": "error"}], lanes) is None
+    assert probe_models.unhealthy_lane_note([{"provider": "cmdc", "status": "ok"}], lanes) is None
