@@ -250,6 +250,24 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                 <div id="breaker-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
             </section>
 
+            <!-- Provider lane health from /health -->
+            <section class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-[17px] font-semibold tracking-tight text-[#111111] flex items-center gap-2">
+                        <span class="text-neutral-400 font-normal tracking-tighter">//</span> Lanes
+                    </h2>
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-neutral-500">per provider</span>
+                </div>
+                <div class="overflow-x-auto border border-[#EBEBEB] rounded">
+                    <table class="w-full text-left text-[12px]">
+                        <thead class="bg-neutral-50 text-[10px] font-mono uppercase tracking-wider text-neutral-500">
+                            <tr><th class="px-3 py-2">Lane</th><th class="px-3 py-2">State</th><th class="px-3 py-2">Healthy models</th><th class="px-3 py-2">Retry</th></tr>
+                        </thead>
+                        <tbody id="lanes-tbody" class="divide-y divide-[#EBEBEB]"></tbody>
+                    </table>
+                </div>
+            </section>
+
             <!-- SECTION 3: USAGE BREAKDOWN -->
             <section class="space-y-4">
                 <div class="flex items-center justify-between">
@@ -456,6 +474,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         }).join("");
       }
 
+      function renderLanes(data) {
+        var tbody = document.getElementById("lanes-tbody");
+        if (!tbody) { return; }
+        tbody.innerHTML = (data.lanes || []).map(function (lane) {
+          var retry = Number(lane.retry_in_s) || 0;
+          return "<tr><td class='px-3 py-2 font-medium'>" + esc(lane.name) + "</td>" +
+            "<td class='px-3 py-2 font-mono'>" + esc(lane.state) + "</td>" +
+            "<td class='px-3 py-2 font-mono'>" + esc(lane.healthy_models) + "/" + esc(lane.total_models) + "</td>" +
+            "<td class='px-3 py-2 font-mono'>" + (retry > 0 ? esc(retry) + "s" : "—") + "</td></tr>";
+        }).join("");
+      }
+
       // ---- Usage breakdown (full pool, grouped by provider) ----
       function renderBreakdown(data) {
         var tbody = document.getElementById("breakdown-tbody");
@@ -612,6 +642,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         CEILING = Number(data.ceiling_usd) || 50;
         renderOverview(data);
         renderBreakers(data);
+      renderLanes(data);
         renderBreakdown(data);
         fetchHistory(historyPage, historySize);
       }
@@ -983,6 +1014,7 @@ def build_dashboard_data(
     *,
     providers: Sequence[Provider],
     breaker_states: Mapping[str, BreakerState],
+    health_payload: Mapping[str, Any] | None = None,
     auth_mode: str,
     now: Clock | float,
     failure_threshold: int = 3,
@@ -1181,6 +1213,7 @@ def build_dashboard_data(
         "all_models": all_models,
         "classes": classes,
         "breakers": breakers,
+        "lanes": list((health_payload or {}).get("lanes") or []),
         "pool_context": pool_context_window(providers),
         "spend_today": spend_today,
         "currency": "CNY",
@@ -1194,6 +1227,7 @@ def collect_dashboard_data(
     *,
     providers: Sequence[Provider],
     breaker_states: Mapping[str, BreakerState],
+    health_payload: Mapping[str, Any] | None = None,
     auth_mode: str,
     now: Clock | float,
     failure_threshold: int = 3,
@@ -1206,6 +1240,7 @@ def collect_dashboard_data(
         records,
         providers=providers,
         breaker_states=breaker_states,
+        health_payload=health_payload,
         auth_mode=auth_mode,
         now=now,
         failure_threshold=failure_threshold,

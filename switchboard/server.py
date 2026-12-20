@@ -1229,10 +1229,22 @@ class _Handler(BaseHTTPRequestHandler):
     def _dashboard_data(self) -> dict[str, Any]:
         """Collect the dashboard snapshot: routing log rows + breaker state."""
         config = self.config
+        health_models = model_health_over_log(config.providers)
+        health_breakers = {name: state.mode for name, state in config.breaker_states.items()}
+        health_payload = {
+            "lanes": _health_lanes(
+                config.providers,
+                health_models,
+                _active_provider_failures(config),
+                health_breakers,
+                config.provider_failure_ttl_s,
+            )
+        }
         return collect_dashboard_data(
             log_path=None,
             providers=config.providers,
             breaker_states=config.breaker_states,
+            health_payload=health_payload,
             auth_mode=_auth_mode_label(config),
             now=config.now(),
             failure_threshold=config.breaker_failure_threshold,
