@@ -98,6 +98,7 @@ do not have its key.
 | `decision_model` | mapping | no | Optional model-assisted request classifier. See [`decision_model`](#decision_model). |
 | `decider_model` | string | no | Model slug used by the decider health probe; defaults to `perplexity/pplx-decider-v1.3:free`. |
 | `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
+| `routing_mode` | string | no | Cost-vs-speed policy: `balanced` or `cost`. Defaults to `balanced`. See [`routing_mode`](#routing_mode). |
 | `rotation` | mapping | no | Provider rotation: spread free-tier traffic across the pool and back off throttled upstreams. See [`rotation`](#rotation). |
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
 | `allow_model_pinning` | boolean | no | When `true`, a client's `model` field can name an exact model instead of `auto`. Defaults to `false` (auto-only routing). |
@@ -140,6 +141,7 @@ not decide routing; capability fit, cost tier, and availability do.
 | `models` | list | yes | Non-empty list of models this upstream serves. See [`models`](#models). |
 | `cost_tier` | string | yes | Routing tier: `free`, `cheap`, `mid`, or `premium` (cheapest first). |
 | `key_env` | string or null | no | Name of an environment variable holding this upstream's key. The value itself never enters the config. |
+| `key_envs` | list of strings | no | Extra env var names holding fallback keys for the *same* upstream. On a 401/402/429 the router parks the failed key and rotates to the next one before failing over to another provider. |
 | `api_key` | string or null | no | Inline key, usually a `${NAME}` reference. Resolved at load time. |
 | `models_command` | list of strings | no | `exec` kind only: argv that prints the CLI's current model lineup (for `switchboard sync-free`). |
 | `output` | string | `exec` kind | How the CLI prints its answer: `text` (default), `json`, or `ndjson`. Structured modes let the router ignore thinking and tool events. |
@@ -160,6 +162,11 @@ Rules the loader enforces:
 - `key_env` names a variable; it is not a key. `api_key: ${NAME}` and
   `key_env: NAME` are alternate ways to point at the same exported key. Use
   `api_key: ${NAME}` when you want the key resolved once at boot.
+- `key_envs` lists extra variable names for the same upstream. Every entry is
+  a distinct account: when one is rate-limited or out of credits, the router
+  starts using the next instead of bouncing the request to another provider.
+  Keys never change which model is picked — model capability and cost tier
+  stay the top routing priorities.
 - A provider with neither field is keyless. That is intended for local servers
   such as Ollama; a remote upstream that needs a key will answer `401` and the
   proxy passes that upstream error through.
@@ -456,6 +463,29 @@ not treated as a hard failure here: the provider is parked for
 candidate is throttled the pool's normal order is used rather than
 failing. An explicit model request always still tries the named provider.
 
+## `routing_mode`
+
+The cost-vs-speed policy applied *within* a capability class. Two modes, both
+fail closed:
+
+| Value | Meaning |
+| --- | --- |
+| `balanced` (default) | Keeps the cost-tier order — a slow cheap model still beats a fast expensive one — but within a tier prefers the model with the fastest observed latency. |
+| `cost` | Ignores latency entirely and uses the historical M1.2 ranking (cost tier, then capability rank). |
+
+The latency signal is the per-model rolling window every upstream attempt
+feeds (the same samples the `/health` lanes summarize). A model with no
+recorded latency yet sorts last within its tier, so it never hides a
+measured one; once its own latency arrives it competes on the same terms.
+A model needs a handful of measured attempts before its latency counts —
+a single lucky or unlucky request is jitter, not a signal, and cannot
+flip the ranking. Because an empty telemetry window makes `balanced`
+behave exactly like `cost`, the default is safe from the first request.
+
+```yaml
+routing_mode: balanced
+```
+
 ## Environment substitution
 
 Any string value may contain one or more `${NAME}` references. Substitution is
@@ -506,6 +536,7 @@ providers[].command
 providers[].models
 providers[].cost_tier
 providers[].key_env
+providers[].key_envs
 providers[].api_key
 providers[].models_command
 providers[].output
@@ -527,6 +558,7 @@ spend_caps
 spend_caps.ceiling_usd
 spend_caps.window_s
 free_epsilon
+routing_mode
 rotation
 expose_models
 allow_model_pinning

@@ -74,12 +74,23 @@ from switchboard.price_overrides import (
 )
 from switchboard.prices import Price
 from switchboard.providers import Provider, ValidationError, pool_context_window
-from switchboard.routing import Candidate, RoutingError, required_class, select_models
+from switchboard.routing import (
+    Candidate,
+    RoutingError,
+    required_class,
+    select_models,
+    sort_by_mode,
+)
 
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
 Clock = Callable[[], float]
 Rng = Any  # object with random() -> float, like random.Random
 LATENCY_WINDOW_SIZE = 100
+
+# Minimum samples before a model's latency participates in the balanced
+# tiebreak. A single attempt is mostly jitter and queue position; once a
+# model has measured a full handful of requests its p50 is worth trusting.
+LATENCY_MIN_SAMPLES = 5
 
 
 class _SSEStream:
@@ -234,6 +245,12 @@ class ProxyConfig:
     # PLAN 9.1: ε-greedy exploration rate for free-tier models.
     # Default 0.1 means ~10% of free-tier requests explore among capable models.
     free_epsilon: float = 0.1
+    # Cost/speed routing: "balanced" keeps the cost-tier order and, within a
+    # tier, prefers the observed-fastest model (latency_windows feed the
+    # tiebreak); "cost" ignores latency and uses the historical M1.2 ranking
+    # only. With no observed latency the two modes behave identically, so
+    # "balanced" is a safe default.
+    routing_mode: str = "balanced"
     # PLAN 10.1: provider rotation. When enabled, the free tier cycles
     # through equal-tier candidates (weighted by rank) instead of always
     # picking the top one, and a 429 from an upstream parks that provider in
@@ -244,6 +261,13 @@ class ProxyConfig:
     rotation_backoff_s: float = 30.0
     rotation_cursors: dict[tuple[str, str], int] = field(default_factory=dict, repr=False)
     throttled_until: dict[str, float] = field(default_factory=dict, repr=False)
+    # PLAN 11: multi-key rotation. ``key_cursors`` holds a per-provider index
+    # of which fallback key the NEXT request should start from (round-robin
+    # across requests); ``key_backoff`` parks a (provider, key) pair that just
+    # failed with 401/402/429 until ``now + rotation_backoff_s`` so bursty
+    # limits spread across the pool of keys instead of hammering one account.
+    key_cursors: dict[str, int] = field(default_factory=dict, repr=False)
+    key_backoff: dict[tuple[str, str], float] = field(default_factory=dict, repr=False)
     # in-memory spend ledger: {"model","tokens_in","tokens_out","ts"}
     ledger: list[dict[str, object]] = field(default_factory=list)
     # PLAN 5.2: per-user ceiling + window, from config auth.caps_per_user.
@@ -514,6 +538,26 @@ def _candidates_for_class(providers: Sequence[Provider], class_name: str) -> lis
     return select_models(providers, {"class": class_name})
 
 
+def _latency_p50_map(config: ProxyConfig) -> dict[tuple[str, str], float]:
+    """Observed p50 latency per (provider, model) for the balanced tiebreak.
+
+    Built from the in-memory ``latency_windows`` that every upstream attempt
+    feeds (:meth:`_Handler._record_latency`). A model is included only once it
+    has :data:`LATENCY_MIN_SAMPLES` samples — a cold model or one with a
+    single lucky/unlucky attempt does not move the ranking. Everything else is
+    simply absent; ``sort_by_mode`` treats it as "sort last within its tier".
+    """
+    if not config.latency_windows:
+        return {}
+    observed: dict[tuple[str, str], float] = {}
+    for provider in config.providers:
+        for model in provider.models:
+            samples = config.latency_windows.get(f"{provider.name}/{model.name}")
+            if samples and len(samples) >= LATENCY_MIN_SAMPLES:
+                observed[(provider.name, model.name)] = latency_percentiles(samples)["p50"]
+    return observed
+
+
 def _model_breaker_key(candidate: Candidate) -> str:
     return f"{candidate.provider}/{candidate.model.name}"
 
@@ -611,6 +655,15 @@ def _select_candidate(
     now = config.now()
     ranked = _filter_by_context(
         _candidates_for_class(config.providers, class_name), _estimate_tokens(payload)
+    )
+    # Balanced (default): re-rank within each cost tier by observed latency so
+    # a cheap-but-slow model no longer crowds out a fast sibling. Cost mode
+    # leaves the historical M1.2 order untouched. With no telemetry yet there
+    # is nothing to re-rank, and balanced degrades to exactly the cost order.
+    ranked = sort_by_mode(
+        ranked,
+        mode=config.routing_mode,
+        latency=_latency_p50_map(config),
     )
     available: list[Candidate] = []
     for candidate in ranked:
@@ -1229,6 +1282,75 @@ class _Handler(BaseHTTPRequestHandler):
             samples = deque(maxlen=LATENCY_WINDOW_SIZE)
             self.config.latency_windows[key] = samples
         samples.append(latency_ms)
+
+    def _rotation_keys(self, provider: Provider) -> list[str]:
+        """Ordered keys for one provider's next request: cursor-rotated, parked keys last.
+
+        Single-key and keyless providers return their plain list ([] or one
+        element) so the historical path runs untouched. With >= 2 configured
+        keys the list starts at the persistent cursor so successive requests
+        round-robin across the rotation pool instead of all starting on the
+        primary account. Parked keys (recent 401/402/429) are moved after the
+        active ones, so an exhausted account stops being the fallback until its
+        backoff window expires.
+        """
+        keys = provider.resolve_keys(dict(self.config.env))
+        if len(keys) < 2:
+            return keys
+        now = self.config.now()
+        cursor = self.config.key_cursors.get(provider.name, 0) % len(keys)
+        rotated = keys[cursor:] + keys[:cursor]
+        parked = [
+            key for key in rotated if self.config.key_backoff.get((provider.name, key), 0.0) > now
+        ]
+        if parked:
+            active = [key for key in rotated if key not in parked]
+            return active + parked
+        return rotated
+
+    def _call_with_key_rotation(
+        self,
+        provider: Provider,
+        forward: Mapping[str, Any],
+        timeout: float,
+        keys: Sequence[str],
+    ) -> tuple[int, Any]:
+        """Try a provider's keys in order for one attempt; the first success wins.
+
+        A key-shaped failure (401 auth / 402 credits / 429 rate limit) parks
+        the failed key for ``rotation_backoff_s`` and advances the per-provider
+        cursor before the next key tries the same provider. Other failures
+        (5xx, bad body) return immediately: they describe the provider, not
+        the account, so provider-level failover should decide. At least one key
+        is always attempted — never returns a "no key" placeholder.
+        """
+        base = self.config.key_cursors.get(provider.name, 0)
+        result: tuple[int, Any] = (500, {"error": {"message": "no key attempted"}})
+        for index, key in enumerate(keys):
+            result = call_upstream(
+                provider,
+                dict(forward),
+                timeout,
+                self.transport,
+                self.config.env,
+                self.config.exec_semaphore,
+                self.config.exec_queue_timeout_s,
+                key_override=key,
+            )
+            self.config.key_cursors[provider.name] = base + index + 1
+            status, _upstream = result
+            if status >= 400 and classify_exec_failure(status, _upstream) in {
+                "needs_auth",
+                "out_of_credits",
+                "rate_limited",
+            }:
+                self.config.key_backoff[(provider.name, key)] = self.config.now() + float(
+                    self.config.rotation_backoff_s
+                )
+                if index + 1 < len(keys):
+                    continue
+            break
+        return result
 
     def _send_html(self, status: int, body: str) -> None:
         raw = body.encode("utf-8")
@@ -2345,15 +2467,21 @@ class _Handler(BaseHTTPRequestHandler):
 
             attempt_started = time.perf_counter()
             try:
-                status, upstream = call_upstream(
-                    provider,
-                    forward,
-                    float(timeout),
-                    self.transport,
-                    self.config.env,
-                    self.config.exec_semaphore,
-                    self.config.exec_queue_timeout_s,
-                )
+                keys = self._rotation_keys(provider)
+                if len(keys) < 2:
+                    status, upstream = call_upstream(
+                        provider,
+                        forward,
+                        float(timeout),
+                        self.transport,
+                        self.config.env,
+                        self.config.exec_semaphore,
+                        self.config.exec_queue_timeout_s,
+                    )
+                else:
+                    status, upstream = self._call_with_key_rotation(
+                        provider, forward, float(timeout), keys
+                    )
             except Exception as exc:
                 saturation_only = False
                 self._record_latency(candidate, (time.perf_counter() - attempt_started) * 1000)
